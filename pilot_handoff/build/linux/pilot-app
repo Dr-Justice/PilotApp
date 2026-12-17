@@ -1,2 +1,3 @@
 #!/bin/sh
-exec /usr/bin/python3 /opt/rr-pilot-app/companion.py "$@"
+set -eu
+exec /opt/rr-pilot-app/app/rr-pilot-app "$@"

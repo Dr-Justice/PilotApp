@@ -2154,7 +2154,13 @@ class Companion:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    root.iconbitmap(str(RESOURCE_DIR / "assets" / "pilot_app.ico"))
+    if os.name == "nt":
+        root.iconbitmap(str(RESOURCE_DIR / "assets" / "pilot_app.ico"))
+    else:
+        try:
+            root.iconphoto(True, tk.PhotoImage(file=str(RESOURCE_DIR / "assets" / "lungs_breathability.png")))
+        except Exception:
+            pass
     Companion(root)
     root.mainloop()
 

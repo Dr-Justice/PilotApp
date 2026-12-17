@@ -1,0 +1,44 @@
+pkgname=rr-pilot-app
+pkgver=1.0
+pkgrel=1
+pkgdesc='RR Operations Star Citizen Pilot App'
+arch=('x86_64')
+url='https://github.com/Dr-Justice/PilotApp'
+license=('custom')
+depends=('glibc' 'tk' 'libx11' 'libxext' 'libxrender' 'libxft' 'fontconfig' 'freetype2' 'xdotool' 'xclip' 'wl-clipboard' 'glib2')
+options=('!strip')
+package() {
+  install -d "$pkgdir/opt/rr-pilot-app/app" "$pkgdir/usr/bin" \
+    "$pkgdir/usr/share/applications" "$pkgdir/usr/share/icons/hicolor/256x256/apps" \
+    "$pkgdir/usr/share/rr-pilot-app/gnome-extension"
+  cp -a "$srcdir/app/." "$pkgdir/opt/rr-pilot-app/app/"
+  install -m 755 "$srcdir/pilot-app" "$pkgdir/usr/bin/pilot-app"
+  cat > "$pkgdir/usr/bin/rr-pilot-uninstall" <<'UNINSTALL'
+#!/bin/sh
+set -eu
+printf '%s\n' 'Remove RR Pilot App? Saved settings and logs are preserved by default.'
+printf '%s' "Also delete this user's settings and logs? [y/N] "
+read answer || answer=''
+case "$answer" in y|Y|yes|YES) remove_data=yes ;; *) remove_data=no ;; esac
+sudo pacman -R rr-pilot-app
+if [ "$remove_data" = yes ]; then
+  rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/rr-pilot-app" "${XDG_STATE_HOME:-$HOME/.local/state}/rr-pilot-app"
+fi
+UNINSTALL
+  chmod 755 "$pkgdir/usr/bin/rr-pilot-uninstall"
+  install -m 644 "$srcdir/rr-pilot-app.desktop" "$pkgdir/usr/share/applications/rr-pilot-app.desktop"
+  install -m 644 "$srcdir/lungs_breathability.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/rr-pilot-app.png"
+  install -m 644 "$srcdir/metadata.json" "$srcdir/extension.js" "$pkgdir/usr/share/rr-pilot-app/gnome-extension/"
+  install -d "$pkgdir/usr/bin"
+  cat > "$pkgdir/usr/bin/rr-pilot-install-gnome-focus" <<'INSTALLER'
+#!/bin/sh
+set -eu
+DEST="$HOME/.local/share/gnome-shell/extensions/rr-pilot-focus@rr-ops.com"
+mkdir -p "$DEST"
+install -m 644 /usr/share/rr-pilot-app/gnome-extension/metadata.json "$DEST/metadata.json"
+install -m 644 /usr/share/rr-pilot-app/gnome-extension/extension.js "$DEST/extension.js"
+command -v gnome-extensions >/dev/null 2>&1 || { echo 'Install GNOME Extensions support first.' >&2; exit 1; }
+gnome-extensions enable rr-pilot-focus@rr-ops.com || { echo 'Log out and back in, then enable the extension again.' >&2; exit 1; }
+INSTALLER
+  chmod 755 "$pkgdir/usr/bin/rr-pilot-install-gnome-focus"
+}

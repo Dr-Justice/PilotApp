@@ -1,0 +1,14 @@
+# Python environments and caches
+**/.venv/
+**/venv/
+**/__pycache__/
+*.py[cod]
+
+# Generated build outputs
+.windows_build/
+.linux_build/
+dist/
+
+# Local application state
+pilot_settings.json
+pilot_app.log
