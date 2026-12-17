@@ -1,0 +1,6 @@
+{
+  "uuid": "rr-pilot-focus@rr-ops.com",
+  "name": "RR Pilot App Focus Verification",
+  "description": "Provides the currently focused window PID to RR Pilot App over the GNOME session bus.",
+  "shell-version": ["49", "50"]
+}

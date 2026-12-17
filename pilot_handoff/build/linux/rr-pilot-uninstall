@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+printf '%s\n' 'Remove RR Pilot App? Saved settings and logs will be preserved by default.'
+printf "%s" "Also delete this user's settings and logs? [y/N] "
+read answer || answer=''
+case "$answer" in
+  y|Y|yes|YES) remove_data=yes ;;
+  *) remove_data=no ;;
+esac
+sudo apt remove -y rr-pilot-app
+if [ "$remove_data" = yes ]; then
+  rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/rr-pilot-app" \
+         "${XDG_STATE_HOME:-$HOME/.local/state}/rr-pilot-app"
+  echo 'User settings and logs removed.'
+else
+  echo 'User settings and logs preserved.'
+fi

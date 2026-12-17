@@ -1,0 +1,54 @@
+#define MyAppName "RR Pilot App"
+#define MyAppVersion "0.4.82"
+#define MyAppPublisher "RR Operations"
+#define MyAppExeName "PilotApp.exe"
+
+[Setup]
+AppId={{A4D46F83-8F38-4E93-AC0B-0D7A0E4B82A1}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={localappdata}\Programs\RRPilotApp
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+OutputDir=..\..\dist\installer
+OutputBaseFilename=RR-Pilot-App-Setup-{#MyAppVersion}
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=lowest
+UninstallDisplayIcon={app}\{#MyAppExeName}
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+
+[Files]
+Source: "..\..\dist\PilotApp\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{MyAppExeName}"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}\Repair / Reinstall"; Filename: "{app}\RR-Pilot-App-Installer.exe"
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+var DeleteUserSettings: Boolean;
+function InitializeUninstall(): Boolean;
+begin
+  DeleteUserSettings := (MsgBox('Also delete saved Pilot App settings and diagnostic log? Choose No to preserve them for repair or reinstall.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES);
+  Result := True;
+end;
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    FileCopy(ExpandConstant('{srcexe}'),
+      ExpandConstant('{app}\RR-Pilot-App-Installer.exe'), False);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usPostUninstall) and DeleteUserSettings then
+    DelTree(ExpandConstant('{userappdata}\RR Pilot App'), True, True, True);
+end;

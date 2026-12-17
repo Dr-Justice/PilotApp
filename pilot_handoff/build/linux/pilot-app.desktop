@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RR Pilot App
+Comment=Star Citizen telemetry companion
+Exec=pilot-app
+Icon=rr-pilot-app
+Terminal=false
+Categories=Utility;
+StartupNotify=true
