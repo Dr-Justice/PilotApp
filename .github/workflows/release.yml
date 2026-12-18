@@ -17,7 +17,7 @@ jobs:
         with:
             ref: ${{ github.sha }}
             fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Build Windows application
@@ -31,7 +31,7 @@ jobs:
           New-Item -ItemType Directory -Force dist/installer | Out-Null
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" build/windows/PilotApp.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-installer
           path: dist/installer/RR-Pilot-App-Setup-*.exe
@@ -53,7 +53,7 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$VERSION" == "main" || "$VERSION" == "master" ]]; then VERSION="1.0"; fi
           ./build/linux/build_deb.sh "$VERSION"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: debian-amd64
           path: |
@@ -69,7 +69,7 @@ jobs:
         with:
             ref: ${{ github.sha }}
             fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: debian-amd64
           path: dist/linux
@@ -95,7 +95,7 @@ jobs:
             mkdir -p /work/dist/arch
             cp /work/.archbuild/*.pkg.tar.zst /work/dist/arch/
           '
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: arch-x86_64
           path: dist/arch/*.pkg.tar.zst
