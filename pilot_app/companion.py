@@ -1978,10 +1978,14 @@ class Companion:
         self.last_event_signature = event_signature or None
         packet["life_events"] = list(self.pending_life_events)
         if current_events or self.pending_life_events:
+            pending_summary = [
+                f"{e.get('type')}:{e.get('event_id')}"
+                for e in self.pending_life_events
+            ]
+
             self.log(
                 "LIFE EVENT PACKET PREPARED: "
                 f"seq={packet.get('packet_seq')} observed={current_events or 'none'} "
-                pending_summary = [f"{e.get('type')}:{e.get('event_id')}" for e in self.pending_life_events]
                 f"pending={pending_summary}"
             )
 
