@@ -81,7 +81,8 @@ jobs:
             chown -R builder:builder /work
             mkdir -p /work/.archbuild/src
             cp -a /work/dist/linux/rr-pilot-app /work/.archbuild/src/app
-            cp /work/build/linux/pilot-app /work/build/linux/pilot-app.desktop /work/.archbuild/src/
+            cp /work/build/linux/pilot-app /work/.archbuild/src/
+            cp /work/build/linux/pilot-app.desktop /work/.archbuild/src/rr-pilot-app.desktop
             cp /work/build/linux/rr-pilot-uninstall /work/.archbuild/src/
             cp /work/pilot_app/assets/lungs_breathability.png /work/.archbuild/src/
             cp /work/linux/gnome-extension/metadata.json /work/linux/gnome-extension/extension.js /work/.archbuild/src/
