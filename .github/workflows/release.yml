@@ -13,7 +13,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
             ref: ${{ github.sha }}
             fetch-depth: 0
@@ -40,7 +40,7 @@ jobs:
   linux-deb:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
             ref: ${{ github.sha }}
             fetch-depth: 0
@@ -65,7 +65,7 @@ jobs:
     runs-on: ubuntu-22.04
     needs: linux-deb
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
             ref: ${{ github.sha }}
             fetch-depth: 0
