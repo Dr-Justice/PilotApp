@@ -50,7 +50,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: debian-amd64
-          path: dist/linux/*.deb
+          path: |
+            dist/linux/*.deb
+            dist/linux/rr-pilot-app/
           if-no-files-found: error
 
   linux-arch:
@@ -62,11 +64,6 @@ jobs:
         with:
           name: debian-amd64
           path: dist/linux
-      - name: Build bundled app (shared with Debian package)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-venv python3-tk tk-dev
-          ./build/linux/build_bundle.sh
       - name: Build Arch package in Arch Linux container
         run: |
           docker run --rm -e GITHUB_REF_NAME="$GITHUB_REF_NAME" -v "$PWD:/work" -w /work archlinux:base-devel bash -lc '
