@@ -1981,7 +1981,8 @@ class Companion:
             self.log(
                 "LIFE EVENT PACKET PREPARED: "
                 f"seq={packet.get('packet_seq')} observed={current_events or 'none'} "
-                f"pending={[f"{e.get('type')}:{e.get('event_id')}" for e in self.pending_life_events]}"
+                pending_summary = [f"{e.get('type')}:{e.get('event_id')}" for e in self.pending_life_events]
+                f"pending={pending_summary}"
             )
 
         with self.lock:
