@@ -14,6 +14,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+            ref: ${{ github.sha }}
+            fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -38,6 +41,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+            ref: ${{ github.sha }}
+            fetch-depth: 0
       - name: Install Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y python3-venv python3-tk tk-dev dpkg-dev xdotool xclip wl-clipboard libglib2.0-0
       - name: Build bundled application
@@ -60,6 +66,9 @@ jobs:
     needs: linux-deb
     steps:
       - uses: actions/checkout@v4
+        with:
+            ref: ${{ github.sha }}
+            fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: debian-amd64
