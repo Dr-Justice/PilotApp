@@ -148,6 +148,13 @@ message VehicleState {
   optional VehicleAnnunciator annunciators = 7;
   optional VehicleFlight flight = 8;
   optional VehiclePowerState power = 9;
+  optional VehicleShields shields = 10;
+  optional float health = 11;
+}
+
+message VehicleShields {
+  float level = 1;
+  repeated float faces = 2;
 }
 
 message VehicleFrame { VehicleState state = 2; reserved 1; }
