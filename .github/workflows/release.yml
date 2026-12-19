@@ -110,8 +110,23 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      - name: Prepare stable release filenames
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        find release-assets -type f -name 'RR-Pilot-App-Setup-*.exe' -exec cp {} release-assets/RR-Pilot-App-Setup.exe \;
+        find release-assets -type f -name 'rr-pilot-app-*.deb' -exec cp {} release-assets/rr-pilot-app.deb \;
+        find release-assets -type f -name 'rr-pilot-app-*.pkg.tar.zst' -exec cp {} release-assets/rr-pilot-app.pkg.tar.zst \;
+
+        test -f release-assets/RR-Pilot-App-Setup.exe
+        test -f release-assets/rr-pilot-app.deb
+        test -f release-assets/rr-pilot-app.pkg.tar.zst
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: release-assets/**
+          files: |
+            release-assets/RR-Pilot-App-Setup.exe
+            release-assets/rr-pilot-app.deb
+            release-assets/rr-pilot-app.pkg.tar.zst
