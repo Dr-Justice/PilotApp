@@ -16,7 +16,6 @@ import importlib
 import json
 import logging
 import os
-import queue
 from pathlib import Path
 import re
 import subprocess
@@ -33,8 +32,8 @@ from tkinter import ttk, messagebox, simpledialog
 APP_VERSION = "1.0"
 TELEMETRY_ENDPOINT = "https://rr-ops.com/telemetry"
 
-# The active protobuf exposes normalized vehicle hull/shield health (0.0–1.0).
-# Convert those values to percentages for the normalized packet/UI fields.
+# Vehicle hull/shield extraction is intentionally disabled on 4.10.3 LIVE.
+# The packet and server already reserve these fields for 5.0 LIVE.
 ENABLE_VEHICLE_HEALTH_EXTRACTION = True
 GAME_PROCESS = "StarCitizen.exe"
 GRPC_TARGET = "127.0.0.1:2942"
@@ -170,20 +169,6 @@ def gauge_percent(gauge):
     if current is None or maximum is None or maximum <= 0:
         return None
     return max(0.0, min(100.0, current / maximum * 100.0))
-
-def vehicle_health_percent(value):
-    """Convert the vehicle health fraction (0.0–1.0) to a display/API percentage."""
-    number = safe_telemetry_float(value)
-    if number is None:
-        return None
-    return max(0.0, min(100.0, number * 100.0))
-
-
-def is_pilot_or_gunner_seat(seat_name):
-    """Recognize pilot/gunner seat names without relying on locomotion enums."""
-    normalized = str(seat_name or "").strip().upper()
-    return bool(re.search(r"(?:^|[^A-Z0-9])(?:PILOT|GUNNER)(?:[^A-Z0-9]|$)", normalized))
-
 
 def parse_showlocation(text):
     if not text:
@@ -672,10 +657,15 @@ class Companion:
         self.latest = {}
         self.latest_position = None
         self.position_time = None
-        # Derived telemetry fields may bridge brief omissions in the stream.
-        # Each field expires independently after two seconds without an update.
-        self.telemetry_field_cache = {}
-        self.telemetry_retention_seconds = 2.0
+        # Only these six gauge values persist when a telemetry frame omits them.
+        self.persistent_gauge_values = {
+            "HEALTH": None,
+            "OXYGEN": None,
+            "HUNGER": None,
+            "THIRST": None,
+            "hull_health": None,
+            "shield_health": None,
+        }
         self.pilot_is_seated = False
         self.last_command_time = None
         self.telemetry_frames = 0
@@ -684,14 +674,10 @@ class Companion:
         self.telemetry_state_lock = threading.RLock()
         self.position_fixes = 0
         self.last_post_monotonic = 0.0
-        self.packet_outbox = queue.Queue(maxsize=1)
-        self.packet_sender_thread = None
         self.packet_sequence = 0
         self.client_session_id = uuid.uuid4().hex
         self.pending_life_events = []
         self.last_event_signature = None
-        self.pending_seat_left_event = False
-        self.pending_seat_entered_event = False
         self.last_grpc_event_frame_signature = None
         self.last_grpc_actor_signature = None
 
@@ -1432,8 +1418,6 @@ class Companion:
         self._clear_local_game_telemetry()
         self.flight_poll_thread = threading.Thread(target=self._flight_poll_loop, daemon=True)
         self.flight_poll_thread.start()
-        self.packet_sender_thread = threading.Thread(target=self._packet_sender_loop, daemon=True)
-        self.packet_sender_thread.start()
         self.grpc_thread = threading.Thread(target=self._grpc_loop, daemon=True)
         self.grpc_thread.start()
         self.telemetry_watchdog_thread = threading.Thread(target=self._telemetry_watchdog_loop, daemon=True)
@@ -1612,8 +1596,6 @@ class Companion:
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         self.status.set("Starting gRPC telemetry connection…")
-        self.packet_sender_thread = threading.Thread(target=self._packet_sender_loop, daemon=True)
-        self.packet_sender_thread.start()
         self.grpc_thread = threading.Thread(target=self._grpc_loop, daemon=True)
         self.grpc_thread.start()
         if self.auto_location.get():
@@ -1635,9 +1617,6 @@ class Companion:
 
     def _clear_local_game_telemetry(self):
         """Clear cached game values locally without disconnecting the Flight link."""
-        with self.lock:
-            self.telemetry_field_cache = {}
-            self.pilot_is_seated = False
         self.ship_status.set("Ship: —")
         self.instruments_status.set("Speed — | Altitude — | Vertical —")
         if hasattr(self, "vital_values"):
@@ -1820,22 +1799,23 @@ class Companion:
                                 "Connected • receiving GameTelemetryService stream"
                             )
 
-                        # Critical life-state events are inspected on every frame.
-                        # Full parsing/serialization and packet construction run at 5 Hz.
-                        self._process_life_state_events(response)
-                        now = time.monotonic()
-                        if now - self.last_post_monotonic >= 0.20:
-                            self.last_post_monotonic = now
-                            packet = self._extract_packet(response)
-                            if packet is None:
-                                failed += 1
-                            else:
-                                extracted += 1
-                                self.telemetry_frames += 1
-                                self._enqueue_packet(packet)
-                                sent += 1
+                        self._log_grpc_event_frame(response)
+                        packet = self._extract_packet(response)
+
+                        if packet is None:
+                            failed += 1
                         else:
-                            throttled += 1
+                            extracted += 1
+                            self.telemetry_frames += 1
+
+                            result = self._send_packet(packet)
+
+                            if result == "sent":
+                                sent += 1
+                            elif result == "throttled":
+                                throttled += 1
+                            else:
+                                failed += 1
 
                         now = time.monotonic()
                         if now - last_report >= 5.0:
@@ -1843,7 +1823,7 @@ class Companion:
                                 "TELEMETRY DIAGNOSTIC: "
                                 f"received={received} "
                                 f"extracted={extracted} "
-                                f"queued={sent} "
+                                f"posted={sent} "
                                 f"throttled={throttled} "
                                 f"failed={failed} "
                                 f"last_response_bytes={response.ByteSize()} "
@@ -2022,59 +2002,6 @@ class Companion:
         except Exception as exc:
             self.log(f"GRPC EVENT FRAME DIAGNOSTIC FAILED: {type(exc).__name__}: {exc}")
 
-    def _retain_telemetry_value(self, key, value, now=None):
-        """Update a field when populated, otherwise retain its last value for 2s."""
-        if now is None:
-            now = time.monotonic()
-        cache = self.telemetry_field_cache
-        is_populated = value is not None and value != ""
-        if is_populated:
-            cache[key] = (value, now)
-            return value
-        cached = cache.get(key)
-        if cached is not None:
-            cached_value, updated_at = cached
-            if now - updated_at <= self.telemetry_retention_seconds:
-                return cached_value
-            cache.pop(key, None)
-        return None
-
-    def _process_life_state_events(self, response):
-        """Inspect every stream frame for critical life-state events."""
-        life_state_event_names = {
-            "GAME_EVENT_TYPE_ACTOR_DOWNED", "GAME_EVENT_TYPE_ACTOR_DEAD",
-            "GAME_EVENT_TYPE_ACTOR_SPAWN", "GAME_EVENT_TYPE_ACTOR_RESPAWN",
-            "ACTOR_DOWNED", "ACTOR_DEAD", "ACTOR_SPAWN", "ACTOR_RESPAWN",
-        }
-        current_events = []
-        if response.HasField("events"):
-            for game_event in response.events.events:
-                try:
-                    event_type = game_event.DESCRIPTOR.fields_by_name["type"].enum_type.values_by_number[int(game_event.type)].name
-                except Exception:
-                    event_type = str(getattr(game_event, "type", ""))
-                if event_type in ("GAME_EVENT_TYPE_ACTOR_LEAVE_SEAT", "ACTOR_LEAVE_SEAT"):
-                    self.pending_seat_left_event = True
-                elif event_type in ("GAME_EVENT_TYPE_ACTOR_ENTER_SEAT", "ACTOR_ENTER_SEAT"):
-                    self.pending_seat_entered_event = True
-                if event_type in life_state_event_names:
-                    current_events.append(event_type)
-                    self.log(f"LIFE EVENT RECEIVED from game: {event_type} (enum={int(game_event.type)})")
-        event_signature = tuple(current_events)
-        if event_signature and event_signature != self.last_event_signature:
-            for event_type in event_signature:
-                superseded = list(self.pending_life_events)
-                self.pending_life_events.clear()
-                normalized = event_type.replace("GAME_EVENT_TYPE_", "")
-                for event in superseded:
-                    self.log(f"PENDING LIFE EVENT SUPERSEDED by {normalized}: {event.get('type')} id={event.get('event_id')}")
-                event_record = {"event_id": uuid.uuid4().hex, "type": event_type, "observed_at": utc_now()}
-                self.pending_life_events.append(event_record)
-                self.log(f"LIFE EVENT QUEUED: {event_type} id={event_record['event_id']}")
-        elif event_signature:
-            self.log(f"LIFE EVENT NOT REQUEUED (same consecutive event signature): {', '.join(event_signature)}")
-        self.last_event_signature = event_signature or None
-
     def _extract_packet(self, response):
         self.packet_sequence += 1
         packet = {
@@ -2110,7 +2037,6 @@ class Companion:
         is_landed = None
         vehicle_type = None
         actor_crew_role = None
-        actor_seat_name = ""
         actor_vitals = {
             "HEALTH": None, "HEALTH_CURRENT": None, "HEALTH_MAXIMUM": None,
             "OXYGEN": None, "HUNGER": None, "THIRST": None,
@@ -2124,25 +2050,30 @@ class Companion:
         vehicle_health = {
             "hull_health": None,
             "shield_health": None,
-            "extraction_status": "enabled" if ENABLE_VEHICLE_HEALTH_EXTRACTION else "disabled",
+            "extraction_status": "disabled_until_5_0_live",
         }
 
         # Seat events are considered only when present in this exact frame.
-        # Seat transitions are latched from every frame and consumed by the
-        # next published snapshot, so sub-200ms events cannot be skipped.
-        seat_left_event = self.pending_seat_left_event
-        seat_entered_event = self.pending_seat_entered_event
-        self.pending_seat_left_event = False
-        self.pending_seat_entered_event = False
+        seat_left_event = False
+        seat_entered_event = False
+        if response.HasField("events"):
+            for game_event in response.events.events:
+                try:
+                    event_name = game_event.DESCRIPTOR.fields_by_name["type"].enum_type.values_by_number[int(game_event.type)].name
+                except Exception:
+                    event_name = str(getattr(game_event, "type", ""))
+                if event_name in ("GAME_EVENT_TYPE_ACTOR_LEAVE_SEAT", "ACTOR_LEAVE_SEAT"):
+                    seat_left_event = True
+                elif event_name in ("GAME_EVENT_TYPE_ACTOR_ENTER_SEAT", "ACTOR_ENTER_SEAT"):
+                    seat_entered_event = True
 
-        # Read actor fields from this frame. Brief omissions are handled by
-        # the two-second field cache below; locomotion is deliberately ignored.
+        # Read actor fields from this frame only. Locomotion is deliberately
+        # ignored; seat identity, not the locomotion enum, determines mode.
         if response.HasField("actor"):
             actor = response.actor
             if actor.HasField("state"):
                 actor_state = actor.state
                 actor_crew_role = int(actor_state.crew_role)
-                actor_seat_name = str(actor_state.seat_name or "").strip()
             if actor.HasField("vitals"):
                 vitals = actor.vitals
                 for label, field_name in (
@@ -2163,20 +2094,19 @@ class Companion:
                     "ambient_radiation_rate": safe_telemetry_float(actor.environment.ambient_radiation_rate),
                 }
 
-        # Retain each derived telemetry field independently for at most two
-        # seconds when the corresponding field is omitted or empty.
-        retention_now = time.monotonic()
-        for key in ("HEALTH", "HEALTH_CURRENT", "HEALTH_MAXIMUM", "OXYGEN", "HUNGER", "THIRST"):
-            actor_vitals[key] = self._retain_telemetry_value(
-                f"actor_vitals.{key}", actor_vitals[key], retention_now
-            )
-        for key in ("breathable_atmosphere", "external_temperature", "ambient_radiation_rate"):
-            environment[key] = self._retain_telemetry_value(
-                f"environment.{key}", environment[key], retention_now
-            )
-        breathable = environment["breathable_atmosphere"]
+        # Only the six requested gauges survive an omitted/empty telemetry
+        # field. A valid current-frame value replaces its cached value.
+        with self.lock:
+            gauge_cache = getattr(self, "persistent_gauge_values", {
+                "HEALTH": None, "OXYGEN": None, "HUNGER": None, "THIRST": None,
+                "hull_health": None, "shield_health": None,
+            })
+            for key in ("HEALTH", "OXYGEN", "HUNGER", "THIRST"):
+                if actor_vitals[key] is not None:
+                    gauge_cache[key] = actor_vitals[key]
 
-        # Extract whatever vehicle fields are populated in this frame.
+        # Vehicle data is also current-frame only. Do not retain ship identity,
+        # instruments, or seat state from an earlier response.
         if response.HasField("vehicle") and response.vehicle.HasField("state"):
             state = response.vehicle.state
             vehicle_name = str(state.name or "").strip()
@@ -2186,15 +2116,15 @@ class Companion:
             if ENABLE_VEHICLE_HEALTH_EXTRACTION:
                 descriptor_fields = state.DESCRIPTOR.fields_by_name
                 if "health" in descriptor_fields:
-                    value = vehicle_health_percent(state.health)
+                    value = safe_telemetry_float(state.health)
                     if value is not None:
-                        vehicle_health["hull_health"] = value
+                        gauge_cache["hull_health"] = value
                 if "shields" in descriptor_fields and state.HasField("shields"):
                     shield_fields = state.shields.DESCRIPTOR.fields_by_name
                     if "level" in shield_fields:
-                        value = vehicle_health_percent(state.shields.level)
+                        value = safe_telemetry_float(state.shields.level)
                         if value is not None:
-                            vehicle_health["shield_health"] = value
+                            gauge_cache["shield_health"] = value
                 vehicle_health["extraction_status"] = "enabled"
             if state.HasField("flight"):
                 flight = state.flight
@@ -2211,72 +2141,29 @@ class Companion:
                         "vertical_speed": safe_telemetry_float(ins.vertical_speed_indicator),
                     }
 
-        # Apply the same two-second field-level retention to ship health.
-        for key in ("hull_health", "shield_health"):
-            vehicle_health[key] = self._retain_telemetry_value(
-                f"vehicle_health.{key}", vehicle_health[key], retention_now
-            )
-
-        # Retain individual ship/instrument fields through short protobuf gaps;
-        # an empty field expires independently rather than preserving a whole
-        # stale telemetry packet.
-        vehicle_name = self._retain_telemetry_value("vehicle.name", vehicle_name, retention_now) or ""
-        manufacturer = self._retain_telemetry_value("vehicle.manufacturer", manufacturer, retention_now) or ""
-        class_name = self._retain_telemetry_value("vehicle.class_name", class_name, retention_now) or ""
-        vehicle_type = self._retain_telemetry_value("vehicle.type", vehicle_type, retention_now)
-        is_landed = self._retain_telemetry_value("vehicle.is_landed", is_landed, retention_now)
-        instrument_keys = ("speed", "hydrogen_fuel", "quantum_fuel", "altitude", "radar_altitude", "vertical_speed")
-        for key in instrument_keys:
-            instruments[key] = self._retain_telemetry_value(
-                f"instruments.{key}", instruments.get(key), retention_now
-            )
-
-        # Derive seat state without consulting actor.state.locomotion.
-        # The current-frame seat name is an explicit identity signal; crew_role
-        # and seat transition events remain independent supporting signals.
-        if seat_left_event:
-            self.telemetry_field_cache.pop("actor.seat_name", None)
-            self.telemetry_field_cache.pop("actor.crew_role", None)
-        else:
-            actor_seat_name = self._retain_telemetry_value(
-                "actor.seat_name", actor_seat_name, retention_now
-            ) or ""
-            actor_crew_role = self._retain_telemetry_value(
-                "actor.crew_role", actor_crew_role if actor_crew_role not in (None, 0) else None, retention_now
-            )
-        seat_name_identifies_pilot = is_pilot_or_gunner_seat(actor_seat_name)
-        seat_role_identifies_pilot = actor_crew_role in (1, 2)
-        pilot_is_seated = (
-            not seat_left_event
-            and (
-                seat_name_identifies_pilot
-                or seat_role_identifies_pilot
-                or seat_entered_event
-            )
-        )
-        actor_locomotion = 3 if pilot_is_seated else 1
+        # Commit the six permitted persistent gauge values, then use them for
+        # this packet and the UI. No other telemetry state is cached.
         with self.lock:
-            previous_pilot_is_seated = self.pilot_is_seated
-            self.pilot_is_seated = pilot_is_seated
-        if pilot_is_seated != previous_pilot_is_seated:
+            self.persistent_gauge_values = gauge_cache
+        for key in ("HEALTH", "OXYGEN", "HUNGER", "THIRST"):
+            actor_vitals[key] = gauge_cache[key]
+        vehicle_health["hull_health"] = gauge_cache["hull_health"]
+        vehicle_health["shield_health"] = gauge_cache["shield_health"]
+
+        # Seat state is event-driven. Do not infer a transition from crew_role,
+        # seat_name, locomotion, or other fallback telemetry: those fields can
+        # remain stale after ACTOR_LEAVE_SEAT. Keep the last confirmed state
+        # until an explicit enter/leave event changes it.
+        with self.lock:
             if seat_left_event:
-                transition_reason = "ACTOR_LEAVE_SEAT event"
+                self.pilot_is_seated = False
             elif seat_entered_event:
-                transition_reason = "ACTOR_ENTER_SEAT event"
-            elif seat_name_identifies_pilot:
-                transition_reason = f"seat_name={actor_seat_name!r}"
-            elif seat_role_identifies_pilot:
-                transition_reason = f"crew_role={actor_crew_role}"
-            else:
-                transition_reason = "pilot/gunner seat signals absent"
-            self.log(
-                f"SEAT MODE TRANSITION: {'SHIP' if pilot_is_seated else 'FPS'}; "
-                f"reason={transition_reason}; crew_role={actor_crew_role}; "
-                f"seat_name={actor_seat_name!r}"
-            )
-        if seat_left_event:
+                self.pilot_is_seated = True
+            pilot_is_seated = self.pilot_is_seated
+
+        actor_locomotion = 3 if pilot_is_seated else 1
+        if not pilot_is_seated:
             actor_crew_role = None
-            actor_seat_name = ""
         self.root.after(0, self._render_player_status, actor_locomotion, actor_vitals, breathable)
 
         # Vehicle/instrument details are exposed only when the current frame
@@ -2325,12 +2212,54 @@ class Companion:
             "environment": dict(environment),
         }
 
-        # Life-state events are captured on every gRPC frame independently
-        # of this 5 Hz telemetry snapshot cadence.
+        # Life-state events remain reliable-delivery state, not telemetry
+        # snapshots; their ACK lifecycle is intentionally independent.
+        life_state_event_names = {
+            "GAME_EVENT_TYPE_ACTOR_DOWNED", "GAME_EVENT_TYPE_ACTOR_DEAD",
+            "GAME_EVENT_TYPE_ACTOR_SPAWN", "GAME_EVENT_TYPE_ACTOR_RESPAWN",
+            "ACTOR_DOWNED", "ACTOR_DEAD", "ACTOR_SPAWN", "ACTOR_RESPAWN",
+        }
+        current_events = []
+        if response.HasField("events"):
+            for game_event in response.events.events:
+                try:
+                    event_type = game_event.DESCRIPTOR.fields_by_name["type"].enum_type.values_by_number[int(game_event.type)].name
+                except Exception:
+                    event_type = str(getattr(game_event, "type", ""))
+                if event_type in life_state_event_names:
+                    current_events.append(event_type)
+                    self.log(f"LIFE EVENT RECEIVED from game: {event_type} (enum={int(game_event.type)})")
+        event_signature = tuple(current_events)
+        if event_signature and event_signature != self.last_event_signature:
+            for event_type in event_signature:
+                superseded = list(self.pending_life_events)
+                self.pending_life_events.clear()
+                normalized = event_type.replace("GAME_EVENT_TYPE_", "")
+                for event in superseded:
+                    self.log(
+                        f"PENDING LIFE EVENT SUPERSEDED by {normalized}: "
+                        f"{event.get('type')} id={event.get('event_id')}"
+                    )
+                event_record = {
+                    "event_id": uuid.uuid4().hex,
+                    "type": event_type,
+                    "observed_at": utc_now(),
+                }
+                self.pending_life_events.append(event_record)
+                self.log(f"LIFE EVENT QUEUED: {event_type} id={event_record['event_id']}")
+        elif event_signature:
+            self.log(f"LIFE EVENT NOT REQUEUED (same consecutive event signature): {', '.join(event_signature)}")
+        self.last_event_signature = event_signature or None
         packet["life_events"] = list(self.pending_life_events)
-        if self.pending_life_events:
-            pending_summary = [f"{e.get('type')}:{e.get('event_id')}" for e in self.pending_life_events]
-            self.log(f"LIFE EVENT PACKET PREPARED: seq={packet.get('packet_seq')} pending={pending_summary}")
+        if current_events or self.pending_life_events:
+            pending_summary = [
+                f"{e.get('type')}:{e.get('event_id')}" for e in self.pending_life_events
+            ]
+            self.log(
+                "LIFE EVENT PACKET PREPARED: "
+                f"seq={packet.get('packet_seq')} observed={current_events or 'none'} "
+                f"pending={pending_summary}"
+            )
 
         with self.lock:
             if self.latest_position:
@@ -2359,44 +2288,14 @@ class Companion:
         return packet
 
 
-    def _enqueue_packet(self, packet):
-        """Keep only the newest unsent snapshot; never block the gRPC reader."""
-        try:
-            self.packet_outbox.put_nowait(packet)
-            return
-        except queue.Full:
-            pass
-        try:
-            self.packet_outbox.get_nowait()
-            self.packet_outbox.task_done()
-        except queue.Empty:
-            pass
-        try:
-            self.packet_outbox.put_nowait(packet)
-        except queue.Full:
-            # Sender won the race to refill the slot; next cadence retries.
-            pass
-
-    def _packet_sender_loop(self):
-        """Send independently so HTTP latency cannot stall telemetry reads."""
-        while not self.stop_event.is_set() or not self.packet_outbox.empty():
-            try:
-                packet = self.packet_outbox.get(timeout=0.25)
-            except queue.Empty:
-                continue
-            try:
-                # Never let a queued snapshot from an old connection recreate
-                # telemetry after Disconnect From All.
-                if (self.flight_connected
-                        and packet.get("client_session_id") == self.client_session_id
-                        and not self.stop_event.is_set()):
-                    self._send_packet(packet)
-            finally:
-                self.packet_outbox.task_done()
-
     def _send_packet(self, packet):
-        # The gRPC reader enforces the 5 Hz snapshot cadence before enqueueing.
-        # This worker never throttles or blocks the gRPC reader.
+        # Forward at up to 5 Hz; the local gRPC stream can update more frequently.
+        now = time.monotonic()
+        if now - self.last_post_monotonic < 0.20:
+            return "throttled"
+
+        self.last_post_monotonic = now
+
         try:
             outbound_events = list(packet.get("life_events") or [])
             response = post_json_response(
