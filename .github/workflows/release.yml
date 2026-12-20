@@ -106,7 +106,7 @@ jobs:
     needs: [windows, linux-deb, linux-arch]
     if: startsWith(github.ref, 'refs/tags/')
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: release-assets
           merge-multiple: true
