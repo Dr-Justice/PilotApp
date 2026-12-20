@@ -143,7 +143,7 @@ jobs:
           }
 
           copy_asset 'RR-Pilot-App-Setup-*.exe' release-assets/RR-Pilot-App-Setup.exe
-          copy_asset 'rr-pilot-app-*.deb' release-assets/rr-pilot-app.deb
+          copy_asset 'rr-pilot-app_*.deb' release-assets/rr-pilot-app.deb
           copy_asset 'rr-pilot-app-*.pkg.tar.zst' release-assets/rr-pilot-app.pkg.tar.zst
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
