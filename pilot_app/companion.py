@@ -2179,13 +2179,13 @@ class Companion:
                 if "health" in descriptor_fields:
                     value = safe_telemetry_float(state.health)
                     if value is not None:
-                        gauge_cache["hull_health"] = value
+                        gauge_cache["hull_health"] = value * 100
                 if "shields" in descriptor_fields and state.HasField("shields"):
                     shield_fields = state.shields.DESCRIPTOR.fields_by_name
                     if "level" in shield_fields:
                         value = safe_telemetry_float(state.shields.level)
                         if value is not None:
-                            gauge_cache["shield_health"] = value
+                            gauge_cache["shield_health"] = value * 100
                 vehicle_health["extraction_status"] = "enabled"
             if state.HasField("flight"):
                 flight = state.flight
@@ -2195,8 +2195,14 @@ class Companion:
                     ins = flight.instruments
                     instruments = {
                         "speed": safe_telemetry_float(ins.speed),
-                        "hydrogen_fuel": safe_telemetry_float(ins.hydrogen_fuel),
-                        "quantum_fuel": safe_telemetry_float(ins.quantum_fuel),
+                        "hydrogen_fuel": (
+                            safe_telemetry_float(ins.hydrogen_fuel) * 100.0
+                            if safe_telemetry_float(ins.hydrogen_fuel) is not None else None
+                        ),
+                        "quantum_fuel": (
+                            safe_telemetry_float(ins.quantum_fuel) * 100.0
+                            if safe_telemetry_float(ins.quantum_fuel) is not None else None
+                        ),
                         "altitude": safe_telemetry_float(ins.altitude),
                         "radar_altitude": safe_telemetry_float(ins.radar_altitude),
                         "vertical_speed": safe_telemetry_float(ins.vertical_speed_indicator),
