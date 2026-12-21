@@ -925,8 +925,8 @@ class Companion:
         # Keep the operations page fully visible at its minimum size.
         # The complete status and flight-network layout in the reference
         # screenshot needs approximately 1,100 px of window height.
-        self.root.minsize(900, 1021)
-        self.root.geometry("900x1021")
+        self.root.minsize(600, 600)
+        self.root.geometry("900x1000")
         self._clear_screen()
         # The operational screen can grow taller than the window when the
         # Aircraft card switches to player survival status. Keep every control,
@@ -1315,9 +1315,9 @@ class Companion:
                 self._draw_compact_member_bar(card, "FOOD", vitals.get("HUNGER", vitals.get("hunger")), "#ffb347")
                 self._draw_compact_member_bar(card, "DRINK", vitals.get("THIRST", vitals.get("thirst")), "#00d2ff")
             else:
-                self._draw_compact_member_bar(card, "SHD", telemetry.get("shield_health"), "#00d2ff")
-                self._draw_compact_member_bar(card, "HULL", telemetry.get("hull_health"),
-                                              self._hull_color(telemetry.get("hull_health")))
+                self._draw_compact_member_bar(card, "SHD", (telemetry.get("shield_health")*100), "#00d2ff")
+                self._draw_compact_member_bar(card, "HULL", (telemetry.get("hull_health")*100),
+                                              self._hull_color(telemetry.get("hull_health")*100))
         for col in range(3):
             self.members_frame.columnconfigure(col, weight=0, minsize=184)
 
