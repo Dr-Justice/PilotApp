@@ -16,6 +16,7 @@ import importlib
 import json
 import logging
 import os
+import queue
 from pathlib import Path
 import re
 import subprocess
@@ -30,7 +31,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
 APP_VERSION = "1.0"
-TELEMETRY_ENDPOINT = "https://rr-ops.com/telemetry"
+TELEMETRY_ENDPOINT = "https://raccoonops.org/telemetry"
 
 # Vehicle hull/shield extraction is intentionally disabled on 4.10.3 LIVE.
 # The packet and server already reserve these fields for 5.0 LIVE.
@@ -680,6 +681,13 @@ class Companion:
         self.last_event_signature = None
         self.last_grpc_event_frame_signature = None
         self.last_grpc_actor_signature = None
+        self._telemetry_ui_lock = threading.Lock()
+        self._telemetry_ui_pending = False
+        self._telemetry_ui_state = None
+        self._outbound_queue = queue.Queue(maxsize=1)
+        self._outbound_thread = None
+        self._outbound_stop = threading.Event()
+        self._ship_wireframe_render_key = None
 
         self.callsign = tk.StringVar()
         self.flight_password = tk.StringVar()
@@ -1084,6 +1092,7 @@ class Companion:
             self._ship_wireframe_photo = None
             self._ship_wireframe_source = None
             self._ship_wireframe_name = None
+            self._ship_wireframe_render_key = None
             return
 
         if ship_name != self._ship_wireframe_name:
@@ -1095,6 +1104,7 @@ class Companion:
         if source is None:
             self.ship_wireframe_label.configure(image="")
             self._ship_wireframe_photo = None
+            self._ship_wireframe_render_key = None
             return
 
         try:
@@ -1103,6 +1113,10 @@ class Companion:
                 raise ValueError("Hull health outside expected range")
         except (TypeError, ValueError):
             percent = None
+
+        render_key = (ship_name, None if percent is None else round(percent, 1))
+        if render_key == self._ship_wireframe_render_key:
+            return
 
         rendered = source.copy()
 
@@ -1132,6 +1146,7 @@ class Companion:
 
         self._ship_wireframe_photo = ImageTk.PhotoImage(rendered)
         self.ship_wireframe_label.configure(image=self._ship_wireframe_photo)
+        self._ship_wireframe_render_key = render_key
     def _make_health_bar(self, parent, label, base_color, hull=False):
         frame = tk.Frame(parent, bg=self.colors["bg"], padx=10, pady=9)
         tk.Label(frame, text=label, bg=self.colors["bg"], fg=self.colors["muted"],
@@ -1422,6 +1437,11 @@ class Companion:
         self._clear_local_game_telemetry()
         self.flight_poll_thread = threading.Thread(target=self._flight_poll_loop, daemon=True)
         self.flight_poll_thread.start()
+        self._outbound_stop.clear()
+        self.last_post_monotonic = 0.0
+        self._outbound_queue = queue.Queue(maxsize=1)
+        self._outbound_thread = threading.Thread(target=self._outbound_loop, daemon=True)
+        self._outbound_thread.start()
         self.grpc_thread = threading.Thread(target=self._grpc_loop, daemon=True)
         self.grpc_thread.start()
         self.telemetry_watchdog_thread = threading.Thread(target=self._telemetry_watchdog_loop, daemon=True)
@@ -1547,6 +1567,46 @@ class Companion:
 
     def _ui(self, var, value):
         self.root.after(0, var.set, value)
+
+    def _queue_telemetry_ui_update(self, state):
+        """Coalesce high-rate telemetry into one latest-state UI refresh."""
+        with self._telemetry_ui_lock:
+            self._telemetry_ui_state = state
+            if self._telemetry_ui_pending:
+                return
+            self._telemetry_ui_pending = True
+        try:
+            self.root.after(75, self._flush_telemetry_ui_update)
+        except tk.TclError:
+            with self._telemetry_ui_lock:
+                self._telemetry_ui_pending = False
+
+    def _flush_telemetry_ui_update(self):
+        with self._telemetry_ui_lock:
+            state = self._telemetry_ui_state
+            self._telemetry_ui_pending = False
+        if not state or not self.flight_connected:
+            return
+
+        locomotion, vitals, breathable, ship, instruments, hull, shield = state
+        self._render_player_status(locomotion, vitals, breathable)
+        self.ship_status.set(f"Ship: {ship or '—'}")
+        if instruments:
+            self.instruments_status.set(
+                "Speed {speed} | Alt {altitude} | Radar alt {radar_altitude} | Vertical {vertical_speed}".format(
+                    speed=display_number(instruments.get("speed")),
+                    altitude=display_number(instruments.get("altitude"), " m"),
+                    radar_altitude=display_number(instruments.get("radar_altitude"), " m"),
+                    vertical_speed=display_number(instruments.get("vertical_speed"), " m/s"),
+                )
+            )
+        else:
+            self.instruments_status.set("Speed — | Altitude — | Vertical —")
+        if hasattr(self, "shield_bar"):
+            self._set_health_bar(self.shield_bar, shield)
+            self._set_health_bar(self.hull_bar, hull)
+            self._update_ship_wireframe(ship or "", hull)
+        self._update_own_status()
 
     def log(self, message):
         # Diagnostics are written to pilot_app.log beside the executable.
@@ -1742,7 +1802,7 @@ class Companion:
 
         received = 0
         extracted = 0
-        sent = 0
+        queued = 0
         throttled = 0
         failed = 0
         last_report = time.monotonic()
@@ -1814,8 +1874,8 @@ class Companion:
 
                             result = self._send_packet(packet)
 
-                            if result == "sent":
-                                sent += 1
+                            if result == "queued":
+                                queued += 1
                             elif result == "throttled":
                                 throttled += 1
                             else:
@@ -1827,7 +1887,7 @@ class Companion:
                                 "TELEMETRY DIAGNOSTIC: "
                                 f"received={received} "
                                 f"extracted={extracted} "
-                                f"posted={sent} "
+                                f"queued_for_post={queued} "
                                 f"throttled={throttled} "
                                 f"failed={failed} "
                                 f"last_response_bytes={response.ByteSize()} "
@@ -1962,27 +2022,28 @@ class Companion:
                     self.log("GRPC EVENT FRAME DIAGNOSTIC: events field present but contains zero events")
             self.last_grpc_event_frame_signature = signature
 
-            # Correlate the event frame with the actor message from the exact
-            # same TelemetryStreamResponse. Also log actor changes between
-            # event frames in case respawn is represented by actor telemetry.
+            # Actor snapshots can change on every high-rate frame. Formatting
+            # the full actor protobuf every time was expensive, so retain the
+            # diagnostic but emit it only for event frames or at a 5-second
+            # interval. Event-frame correlation remains immediate.
             actor_present = response.HasField("actor")
-            actor_payload = "<ABSENT>"
-            actor_signature = (False,)
-            if actor_present:
-                actor = response.actor
-                try:
-                    from google.protobuf import text_format
-                    actor_payload = text_format.MessageToString(actor, as_one_line=True)
-                except Exception:
-                    actor_payload = repr(actor)
-                actor_signature = (True, actor_payload)
-
-            if raw_events or actor_signature != self.last_grpc_actor_signature:
+            now = time.monotonic()
+            last_actor_log = getattr(self, "last_grpc_actor_log_monotonic", 0.0)
+            if raw_events or now - last_actor_log >= 5.0:
+                if actor_present:
+                    actor = response.actor
+                    try:
+                        from google.protobuf import text_format
+                        actor_payload = text_format.MessageToString(actor, as_one_line=True)
+                    except Exception:
+                        actor_payload = repr(actor)
+                else:
+                    actor_payload = "<ABSENT>"
                 self.log(
                     "GRPC ACTOR SNAPSHOT: "
                     f"actor_field_present={actor_present} actor_message={actor_payload}"
                 )
-            self.last_grpc_actor_signature = actor_signature
+                self.last_grpc_actor_log_monotonic = now
 
             # Explicitly document the current filter decision for every raw
             # event. This makes unknown/non-life events distinguishable from
@@ -2020,16 +2081,11 @@ class Companion:
             "source": "star_citizen_local_grpc",
             "grpc_endpoint": GRPC_TARGET,
         }
-        # Preserve the exact current protobuf frame. The structured and wire
-        # representations are never merged with cached application values.
+        # Preserve the exact current protobuf frame as compact bytes. Expensive
+        # JSON conversion and base64 encoding happen only in the sender worker.
         try:
-            from google.protobuf.json_format import MessageToDict
-            packet["game_telemetry"] = MessageToDict(
-                response, preserving_proto_field_name=True, use_integers_for_enums=True
-            )
-            packet["game_telemetry_wire_base64"] = base64.b64encode(
-                response.SerializeToString()
-            ).decode("ascii")
+            packet["_game_telemetry_wire"] = response.SerializeToString()
+            packet["_game_telemetry_type"] = type(response)
         except Exception as exc:
             self.log(f"FULL TELEMETRY SERIALIZATION FAILED: {type(exc).__name__}: {exc}")
             return None
@@ -2169,7 +2225,7 @@ class Companion:
         actor_locomotion = 3 if pilot_is_seated else 1
         if not pilot_is_seated:
             actor_crew_role = None
-        self.root.after(0, self._render_player_status, actor_locomotion, actor_vitals, breathable)
+        # UI rendering is coalesced below; intermediate frames are obsolete.
 
         # Vehicle/instrument details are exposed only when the current frame
         # identifies a pilot/gunner seat. Old vehicle fields are never reused.
@@ -2193,10 +2249,7 @@ class Companion:
         packet["actor_vitals"] = dict(actor_vitals)
         packet["environment"] = dict(environment)
         packet["vehicle_health"] = vehicle_health
-        if hasattr(self, "shield_bar"):
-            self.root.after(0, self._set_health_bar, self.shield_bar, vehicle_health["shield_health"])
-            self.root.after(0, self._set_health_bar, self.hull_bar, vehicle_health["hull_health"])
-            self.root.after(0, self._update_ship_wireframe, vehicle_name, vehicle_health["hull_health"])
+
         packet["atc_reference_requested"] = bool(
             pilot_is_seated and self.cfg.get("my_ship_has_atc", False) and self.atc_connected
         )
@@ -2235,31 +2288,39 @@ class Companion:
                     current_events.append(event_type)
                     self.log(f"LIFE EVENT RECEIVED from game: {event_type} (enum={int(game_event.type)})")
         event_signature = tuple(current_events)
-        if event_signature and event_signature != self.last_event_signature:
-            for event_type in event_signature:
-                superseded = list(self.pending_life_events)
-                self.pending_life_events.clear()
-                normalized = event_type.replace("GAME_EVENT_TYPE_", "")
-                for event in superseded:
-                    self.log(
-                        f"PENDING LIFE EVENT SUPERSEDED by {normalized}: "
-                        f"{event.get('type')} id={event.get('event_id')}"
+        event_logs = []
+        with self.lock:
+            if event_signature and event_signature != self.last_event_signature:
+                for event_type in event_signature:
+                    superseded = list(self.pending_life_events)
+                    self.pending_life_events.clear()
+                    normalized = event_type.replace("GAME_EVENT_TYPE_", "")
+                    for event in superseded:
+                        event_logs.append(
+                            f"PENDING LIFE EVENT SUPERSEDED by {normalized}: "
+                            f"{event.get('type')} id={event.get('event_id')}"
+                        )
+                    event_record = {
+                        "event_id": uuid.uuid4().hex,
+                        "type": event_type,
+                        "observed_at": utc_now(),
+                    }
+                    self.pending_life_events.append(event_record)
+                    event_logs.append(
+                        f"LIFE EVENT QUEUED: {event_type} id={event_record['event_id']}"
                     )
-                event_record = {
-                    "event_id": uuid.uuid4().hex,
-                    "type": event_type,
-                    "observed_at": utc_now(),
-                }
-                self.pending_life_events.append(event_record)
-                self.log(f"LIFE EVENT QUEUED: {event_type} id={event_record['event_id']}")
-        elif event_signature:
-            self.log(f"LIFE EVENT NOT REQUEUED (same consecutive event signature): {', '.join(event_signature)}")
-        self.last_event_signature = event_signature or None
-        packet["life_events"] = list(self.pending_life_events)
-        if current_events or self.pending_life_events:
+            elif event_signature:
+                event_logs.append(
+                    f"LIFE EVENT NOT REQUEUED (same consecutive event signature): {', '.join(event_signature)}"
+                )
+            self.last_event_signature = event_signature or None
+            packet["life_events"] = list(self.pending_life_events)
             pending_summary = [
                 f"{e.get('type')}:{e.get('event_id')}" for e in self.pending_life_events
             ]
+        for event_log in event_logs:
+            self.log(event_log)
+        if current_events or pending_summary:
             self.log(
                 "LIFE EVENT PACKET PREPARED: "
                 f"seq={packet.get('packet_seq')} observed={current_events or 'none'} "
@@ -2275,40 +2336,69 @@ class Companion:
                 packet["position"] = None
                 packet["position_source"] = None
 
-        self._ui(self.ship_status, f"Ship: {ship or '—'}")
-        self.root.after(0, self._update_own_status)
-        if instruments:
-            self._ui(
-                self.instruments_status,
-                "Speed {speed} | Alt {altitude} | "
-                "Radar alt {radar_altitude} | Vertical {vertical_speed}".format(
-                    speed=display_number(instruments.get("speed")),
-                    altitude=display_number(instruments.get("altitude"), " m"),
-                    radar_altitude=display_number(instruments.get("radar_altitude"), " m"),
-                    vertical_speed=display_number(instruments.get("vertical_speed"), " m/s"),
-                )
-            )
-        else:
-            self._ui(self.instruments_status, "Speed — | Altitude — | Vertical —")
+        self._queue_telemetry_ui_update((
+            actor_locomotion, dict(actor_vitals), breathable, vehicle_name,
+            dict(instruments), vehicle_health["hull_health"],
+            vehicle_health["shield_health"],
+        ))
         return packet
 
 
     def _send_packet(self, packet):
-        # Forward at up to 5 Hz; the local gRPC stream can update more frequently.
-        now = time.monotonic()
-        if now - self.last_post_monotonic < 0.20:
-            return "throttled"
-
-        self.last_post_monotonic = now
-
+        """Queue the newest snapshot without blocking the gRPC reader."""
+        if packet is None:
+            return "failed"
         try:
-            outbound_events = list(packet.get("life_events") or [])
-            response = post_json_response(
-                self.cfg["endpoint"],
-                self.cfg["token"],
-                packet
-            )
+            self._outbound_queue.put_nowait(packet)
+        except queue.Full:
+            # Snapshot replacement is safe because pending life events remain
+            # queued locally until the server acknowledges their event IDs.
+            try:
+                self._outbound_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._outbound_queue.put_nowait(packet)
+            except queue.Full:
+                return "throttled"
+        return "queued"
 
+    def _outbound_loop(self):
+        """Perform HTTP work away from the high-rate gRPC receive thread."""
+        while not self._outbound_stop.is_set() and not self.stop_event.is_set():
+            try:
+                packet = self._outbound_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+
+            wait_for_slot = 0.20 - (time.monotonic() - self.last_post_monotonic)
+            if wait_for_slot > 0 and self._outbound_stop.wait(wait_for_slot):
+                break
+
+            try:
+                wire = packet.pop("_game_telemetry_wire", b"")
+                if wire:
+                    from google.protobuf.json_format import MessageToDict
+                    message_type = packet.pop("_game_telemetry_type")
+                    response = message_type.FromString(wire)
+                    packet["game_telemetry"] = MessageToDict(
+                        response, preserving_proto_field_name=True,
+                        use_integers_for_enums=True
+                    )
+                    packet["game_telemetry_wire_base64"] = base64.b64encode(wire).decode("ascii")
+
+                self._post_packet(packet)
+                self.last_post_monotonic = time.monotonic()
+            except Exception as exc:
+                self.log(f"TELEMETRY OUTBOUND WORKER ERROR: {type(exc).__name__}: {exc}")
+                self._ui(self.sent_status, f"Telemetry POST failed: {exc}")
+
+    def _post_packet(self, packet):
+        outbound_events = list(packet.get("life_events") or [])
+        try:
+            response = post_json_response(
+                self.cfg["endpoint"], self.cfg["token"], packet
+            )
             if outbound_events:
                 self.log(
                     "LIFE EVENT TRANSMITTED (HTTP POST succeeded): "
@@ -2317,65 +2407,47 @@ class Companion:
                 )
 
             accepted = set(response.get("accepted_event_ids", []))
-
             if outbound_events:
                 self.log(
                     "LIFE EVENT SERVER RESPONSE: "
-                    f"seq={packet.get('packet_seq')} "
-                    f"accepted_ids={sorted(accepted)} "
-                    f"response_pilot={response.get('pilot')} "
-                    f"accepted={response.get('accepted')}"
+                    f"seq={packet.get('packet_seq')} accepted_ids={sorted(accepted)} "
+                    f"response_pilot={response.get('pilot')} accepted={response.get('accepted')}"
                 )
 
-            accepted_records = [
-                e for e in outbound_events if e.get("event_id") in accepted
-            ]
-
-            for event in accepted_records:
-                self.log(
-                    f"LIFE EVENT ACKNOWLEDGED by server: "
-                    f"{event.get('type')} id={event.get('event_id')}"
-                )
-
-            unaccepted_records = [
-                e for e in outbound_events if e.get("event_id") not in accepted
-            ]
-
-            for event in unaccepted_records:
-                self.log(
-                    f"LIFE EVENT NOT ACKNOWLEDGED: "
-                    f"{event.get('type')} id={event.get('event_id')} response={response}"
-                )
+            for event in outbound_events:
+                if event.get("event_id") in accepted:
+                    self.log(
+                        f"LIFE EVENT ACKNOWLEDGED by server: "
+                        f"{event.get('type')} id={event.get('event_id')}"
+                    )
+                else:
+                    self.log(
+                        f"LIFE EVENT NOT ACKNOWLEDGED: "
+                        f"{event.get('type')} id={event.get('event_id')} response={response}"
+                    )
 
             if accepted:
-                self.pending_life_events = [
-                    e for e in self.pending_life_events
-                    if e.get("event_id") not in accepted
-                ]
+                with self.lock:
+                    self.pending_life_events = [
+                        e for e in self.pending_life_events
+                        if e.get("event_id") not in accepted
+                    ]
 
             self._ui(
                 self.sent_status,
                 f"{self.telemetry_frames} telemetry frames read • packets sent"
             )
-
-            return "sent"
-
         except Exception as exc:
-            if packet.get("life_events"):
+            if outbound_events:
                 self.log(
                     "LIFE EVENT TRANSMISSION FAILED: "
-                    f"seq={packet.get('packet_seq')} "
-                    f"error={type(exc).__name__}: {exc}"
+                    f"seq={packet.get('packet_seq')} error={type(exc).__name__}: {exc}"
                 )
-
             self._ui(self.sent_status, f"Telemetry POST failed: {exc}")
             self.log(
                 "TELEMETRY POST FAILURE: "
-                f"seq={packet.get('packet_seq')} "
-                f"error={type(exc).__name__}: {exc}"
+                f"seq={packet.get('packet_seq')} error={type(exc).__name__}: {exc}"
             )
-
-            return "failed"
 
 
     def _location_loop(self):
