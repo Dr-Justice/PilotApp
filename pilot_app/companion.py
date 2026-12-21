@@ -687,6 +687,9 @@ class Companion:
         self.interval = tk.StringVar(value="5")
         self.auto_location = tk.BooleanVar(value=True)
         saved_settings = self._load_user_settings()
+        self.telemetry_passphrase = str(
+            saved_settings.get("telemetry_passphrase", "") or ""
+        )
         self.chat_hidden = tk.BooleanVar(value=bool(saved_settings.get("chat_hidden", False)))
         self.my_ship_has_atc = tk.BooleanVar(value=bool(saved_settings.get("my_ship_has_atc", False)))
         self.my_ship_has_atc.trace_add("write", self._on_my_ship_has_atc_changed)
@@ -741,6 +744,7 @@ class Companion:
                 json.dump({
                     "my_ship_has_atc": bool(self.my_ship_has_atc.get()),
                     "chat_hidden": bool(self.chat_hidden.get()),
+                    "telemetry_passphrase": self.telemetry_passphrase,
                 }, handle, indent=2)
             temporary.replace(USER_SETTINGS_PATH)
         except OSError as exc:
@@ -1863,6 +1867,7 @@ class Companion:
                         return
 
                     self.telemetry_passphrase = passphrase
+                    self._save_user_settings()
 
                     self.log(
                         "Telemetry passphrase entered; retrying authentication."
