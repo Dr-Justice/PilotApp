@@ -26,45 +26,61 @@ var
   ScriptText: string;
   ResultCode: Integer;
   Params: string;
+  LogPath: string;
 begin
+  { This bootstrapper hands control to the downloaded application installer.
+    Returning False prevents the temporary bootstrapper from installing itself. }
   Result := False;
   ScriptPath := ExpandConstant('{tmp}\rr-pilot-online-install.ps1');
+  LogPath := ExpandConstant('{tmp}\RR-Pilot-App-OnlineInstaller.log');
   ScriptText :=
     '$ErrorActionPreference = "Stop"' + #13#10 +
     '$ProgressPreference = "SilentlyContinue"' + #13#10 +
-    '$base = "https://github.com/Dr-Justice/PilotApp/releases/latest/download"' + #13#10 +
-    '$installer = Join-Path $env:TEMP ("RR-Pilot-App-Setup-" + [guid]::NewGuid().ToString() + ".exe")' + #13#10 +
-    '$sums = Join-Path $env:TEMP ("RR-Pilot-App-SHA256-" + [guid]::NewGuid().ToString() + ".txt")' + #13#10 +
-    '$exitCode = 1' + #13#10 +
+    '$log = Join-Path $env:TEMP "RR-Pilot-App-OnlineInstaller.log"' + #13#10 +
+    '"[$(Get-Date -Format o)] Starting RR Pilot App online installer." | Out-File -FilePath $log -Encoding utf8' + #13#10 +
     'try {' + #13#10 +
+    '  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
+    '  $base = "https://github.com/Dr-Justice/PilotApp/releases/latest/download"' + #13#10 +
+    '  $installer = Join-Path $env:TEMP ("RR-Pilot-App-Setup-" + [guid]::NewGuid().ToString() + ".exe")' + #13#10 +
+    '  $sums = Join-Path $env:TEMP ("RR-Pilot-App-SHA256-" + [guid]::NewGuid().ToString() + ".txt")' + #13#10 +
+    '  "Downloading release checksums from $base/SHA256SUMS" | Out-File -FilePath $log -Append -Encoding utf8' + #13#10 +
     '  Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sums' + #13#10 +
-    '  $line = Get-Content $sums | Where-Object { $_ -match "  RR-Pilot-App-Setup\.exe$" } | Select-Object -First 1' + #13#10 +
-    '  if (-not $line) { throw "The latest release did not publish the Windows installer checksum." }' + #13#10 +
-    '  $expected = ($line -split "\s+")[0].ToLowerInvariant()' + #13#10 +
+    '  $matches = Get-Content -LiteralPath $sums | Where-Object { $_ -match "^\s*([A-Fa-f0-9]{64})\s+\*?RR-Pilot-App-Setup\.exe\s*$" }' + #13#10 +
+    '  if (-not $matches) { throw "SHA256SUMS does not contain a valid RR-Pilot-App-Setup.exe entry." }' + #13#10 +
+    '  $match = [regex]::Match([string]$matches[0], "^\s*([A-Fa-f0-9]{64})\s+\*?RR-Pilot-App-Setup\.exe\s*$")' + #13#10 +
+    '  $expected = $match.Groups[1].Value.ToLowerInvariant()' + #13#10 +
+    '  "Downloading the Windows application installer." | Out-File -FilePath $log -Append -Encoding utf8' + #13#10 +
     '  Invoke-WebRequest -UseBasicParsing -Uri "$base/RR-Pilot-App-Setup.exe" -OutFile $installer' + #13#10 +
-    '  $actual = (Get-FileHash -Algorithm SHA256 -Path $installer).Hash.ToLowerInvariant()' + #13#10 +
-    '  if ($actual -ne $expected) { throw "The downloaded installer failed its SHA-256 integrity check." }' + #13#10 +
+    '  $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()' + #13#10 +
+    '  if ($actual -ne $expected) { throw "SHA-256 verification failed. Expected $expected but received $actual." }' + #13#10 +
+    '  "Checksum verified. Starting downloaded installer: $installer" | Out-File -FilePath $log -Append -Encoding utf8' + #13#10 +
     '  $p = Start-Process -FilePath $installer -Wait -PassThru' + #13#10 +
-    '  $exitCode = $p.ExitCode' + #13#10 +
+    '  "Downloaded installer exited with code $($p.ExitCode)." | Out-File -FilePath $log -Append -Encoding utf8' + #13#10 +
+    '  if ($p.ExitCode -ne 0) { throw "The application installer returned exit code $($p.ExitCode)." }' + #13#10 +
     '} catch {' + #13#10 +
-    '  Write-Error $_' + #13#10 +
-    '  $exitCode = 1' + #13#10 +
+    '  ("[$(Get-Date -Format o)] ERROR: " + $_.Exception.ToString()) | Out-File -FilePath $log -Append -Encoding utf8' + #13#10 +
+    '  if ($_.InvocationInfo -and $_.InvocationInfo.PositionMessage) { $_.InvocationInfo.PositionMessage | Out-File -FilePath $log -Append -Encoding utf8 }' + #13#10 +
+    '  exit 1' + #13#10 +
     '} finally {' + #13#10 +
-    '  Remove-Item $sums -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '  Remove-Item $installer -Force -ErrorAction SilentlyContinue' + #13#10 +
+    '  if ($sums) { Remove-Item -LiteralPath $sums -Force -ErrorAction SilentlyContinue }' + #13#10 +
+    '  if ($installer) { Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue }' + #13#10 +
     '}' + #13#10 +
-    'exit $exitCode' + #13#10;
+    'exit 0' + #13#10;
+
   if not SaveStringToFile(ScriptPath, ScriptText, False) then
   begin
     MsgBox('Could not prepare the online installer.', mbError, MB_OK);
     Exit;
   end;
-  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '"';
-  if not Exec('powershell.exe', Params, '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
+
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '"';
+  if not Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
-    MsgBox('Could not start PowerShell to retrieve the latest Pilot App release.', mbError, MB_OK);
+    MsgBox('Could not start PowerShell. Diagnostic log: ' + LogPath, mbError, MB_OK);
     Exit;
   end;
+
   if ResultCode <> 0 then
-    MsgBox('The latest Pilot App installer could not be downloaded or completed. Please check your internet connection and try again.', mbError, MB_OK);
+    MsgBox('The online installer failed. The diagnostic log is here:' + #13#10 + LogPath + #13#10 + #13#10 +
+      'Please send this log so the exact failure can be identified.', mbError, MB_OK);
 end;
