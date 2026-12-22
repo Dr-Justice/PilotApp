@@ -831,12 +831,12 @@ class Companion:
     def _build(self):
         self._show_settings()
 
-    def _header(self, parent, subtitle):
+    def _header(self, parent, subtitle, operations=False):
         header = ttk.Frame(parent)
         header.pack(fill="x", pady=(0, 20))
         # A thin HUD rail and segmented signal marks replace the old boxed header.
         rail = tk.Canvas(header, height=4, bg=self.colors["bg"], highlightthickness=0)
-        rail.pack(fill="x", pady=(0, 12))
+        rail.pack(fill="x", pady=(0, 10 if operations else 12))
         rail.bind("<Configure>", lambda e, w=rail: (w.delete("all"),
             w.create_rectangle(0, 1, e.width * .72, 3, fill=self.colors["accent"], outline=""),
             w.create_rectangle(e.width * .74, 1, e.width * .82, 3, fill=self.colors["cyan"], outline=""),
@@ -844,20 +844,24 @@ class Companion:
         left = ttk.Frame(header)
         left.pack(side="left", fill="x", expand=True)
         ttk.Label(left, text="PILOT OPERATIONS", style="Header.TLabel").pack(anchor="w")
-        ttk.Label(left, text=subtitle, style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
+        if not operations:
+            ttk.Label(left, text=subtitle, style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
         right = ttk.Frame(header)
         right.pack(side="right", anchor="ne", padx=(12, 0))
-        ttk.Label(right, text="◈  STAR CITIZEN  /  FLIGHT SYSTEMS", style="Eyebrow.TLabel").pack(anchor="e")
-        ttk.Label(right, text=f"CLIENT  v{APP_VERSION}   •   LINK READY", style="Muted.TLabel").pack(anchor="e", pady=(5, 0))
+        if operations:
+            ttk.Label(right, text=f"Client v{APP_VERSION}", style="Muted.TLabel").pack(anchor="e")
+        else:
+            ttk.Label(right, text="◈  STAR CITIZEN  /  FLIGHT SYSTEMS", style="Eyebrow.TLabel").pack(anchor="e")
+            ttk.Label(right, text=f"CLIENT  v{APP_VERSION}   •   LINK READY", style="Muted.TLabel").pack(anchor="e", pady=(5, 0))
 
-    def _card(self, parent, title, subtitle=None):
+    def _card(self, parent, title, subtitle=None, compact=False):
         # Chamfered, HUD-style panel shell. Content sits inside a frameless
         # surface; angled corners and luminous rails are drawn independently.
         shell = tk.Frame(parent, bg=self.colors["bg"], highlightthickness=0, bd=0)
         shell.pack(fill="x", pady=(0, 14))
         canvas = tk.Canvas(shell, height=92, bg=self.colors["bg"], highlightthickness=0, bd=0)
         canvas.place(x=0, y=0, relwidth=1, relheight=1)
-        content = ttk.Frame(shell, style="Card.TFrame", padding=18)
+        content = ttk.Frame(shell, style="Card.TFrame", padding=10 if compact else 18)
         content.pack(fill="x", padx=3, pady=3)
         def draw(event=None):
             w = max(shell.winfo_width(), 80)
@@ -882,7 +886,7 @@ class Companion:
         # Content is raised above the decorative canvas.
         content.lift()
         heading = ttk.Frame(content, style="Card.TFrame")
-        heading.pack(fill="x", pady=(0, 2 if subtitle else 10))
+        heading.pack(fill="x", pady=(0, 2 if subtitle else (5 if compact else 10)))
         ttk.Label(heading, text=f"◈  {title}", style="Section.TLabel").pack(anchor="w")
         if subtitle:
             ttk.Label(content, text=subtitle, style="Card.TLabel", wraplength=500).pack(anchor="w", pady=(5, 12))
@@ -926,7 +930,7 @@ class Companion:
         # The complete status and flight-network layout in the reference
         # screenshot needs approximately 1,100 px of window height.
         self.root.minsize(600, 600)
-        self.root.geometry("900x1000")
+        self.root.geometry("600x800")
         self._clear_screen()
         # The operational screen can grow taller than the window when the
         # Aircraft card switches to player survival status. Keep every control,
@@ -959,13 +963,11 @@ class Companion:
                 canvas.yview_scroll(int(-event.delta / 120), "units")
 
         canvas.bind_all("<MouseWheel>", on_mousewheel)
-        self._header(outer, "FLIGHT NETWORK ACTIVE  /  LIVE SYSTEMS MONITOR")
-        self.connection_badge = tk.StringVar(value="FLIGHT LINK ESTABLISHED")
-        ttk.Label(outer, textvariable=self.connection_badge, style="Muted.TLabel").pack(anchor="w", pady=(0, 12))
+        self._header(outer, "FLIGHT NETWORK ACTIVE  /  LIVE SYSTEMS MONITOR", operations=True)
 
-        aircraft = self._card(outer, "01  /  PLATFORM & CREW STATUS", "Live vehicle systems or personal survival telemetry, based on current seat state.")
+        aircraft = self._card(outer, "01  /  PLATFORM & CREW STATUS", compact=True)
         self.own_ship_label = ttk.Label(aircraft, text="SHIP  /  —", style="Card.TLabel")
-        self.own_ship_label.pack(anchor="w", pady=(12, 10))
+        # Show the ship identity only while the pilot is seated in a vehicle.
         # Ship hull wireframe visualization
         self.ship_wireframe_label = tk.Label(
             aircraft,
@@ -997,7 +999,7 @@ class Companion:
 
         self.player_status_frame = ttk.Frame(aircraft, style="Card.TFrame")
         self.player_state_label = ttk.Label(self.player_status_frame, text="PLAYER STATUS  /  WAITING FOR TELEMETRY", style="Section.TLabel")
-        self.player_state_label.pack(anchor="w", pady=(2, 10))
+        self.player_state_label.pack(anchor="w", pady=(2, 5))
         vitals_grid = ttk.Frame(self.player_status_frame, style="Card.TFrame")
         vitals_grid.pack(fill="x")
         self.vital_values = {
@@ -1029,12 +1031,12 @@ class Companion:
         self.atmosphere_label.pack(side="left", pady=(4, 0))
         self.atc_status_var = tk.StringVar(value="ATC BROADCAST  /  DISCONNECTED")
         self.atc_status_var_label = ttk.Label(aircraft, textvariable=self.atc_status_var, style="Card.TLabel")
-        self.atc_status_var_label.pack(anchor="w", pady=(14, 6))
+        self.atc_status_var_label.pack(anchor="w", pady=(2, 4))
         self.atc_button = ttk.Button(aircraft, text="CONNECT TO ATC", style="Accent.TButton",
                                      command=self.toggle_atc)
         self.atc_button.pack(anchor="w")
 
-        flight = self._card(outer, "02  /  FLIGHT NETWORK", "Personnel currently sharing your Flight channel.")
+        flight = self._card(outer, "02  /  FLIGHT NETWORK")
         self.members_frame = ttk.Frame(flight, style="Card.TFrame")
         self.members_frame.pack(fill="both", expand=True)
         # A newly constructed operations screen needs its own first roster render.
@@ -1698,7 +1700,7 @@ class Companion:
             if not self.player_status_frame.winfo_manager():
                 self.player_status_frame.pack(fill="x")
         if hasattr(self, "own_ship_label"):
-            self.root.after(0, self.own_ship_label.configure, {"text": "SHIP  /  PILOT NOT IN GAME"})
+            self.root.after(0, self.own_ship_label.pack_forget)
         if hasattr(self, "own_instruments_label"):
             self.root.after(0, self.own_instruments_label.configure, {"text": "PILOT NOT IN GAME"})
         if hasattr(self, "atmosphere_value"):
@@ -1954,12 +1956,16 @@ class Companion:
         """Switch Aircraft card between seated vehicle and unseated player views."""
         seated = locomotion == 3
         if seated:
+            if not self.own_ship_label.winfo_manager():
+                self.own_ship_label.pack(anchor="w", pady=(12, 10), before=self.ship_wireframe_label)
             if self.player_status_frame.winfo_manager():
                 self.player_status_frame.pack_forget()
             if not self.seated_aircraft_frame.winfo_manager():
                 self.seated_aircraft_frame.pack(fill="x", before=self.atc_status_var_label if hasattr(self, "atc_status_var_label") else None)
             return
 
+        if self.own_ship_label.winfo_manager():
+            self.own_ship_label.pack_forget()
         if self.seated_aircraft_frame.winfo_manager():
             self.seated_aircraft_frame.pack_forget()
         if not self.player_status_frame.winfo_manager():
