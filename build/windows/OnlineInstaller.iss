@@ -45,10 +45,11 @@ begin
     '  $sums = Join-Path $env:TEMP ("RR-Pilot-App-SHA256-" + [guid]::NewGuid().ToString() + ".txt")' + #13#10 +
     '  "Downloading release checksums from $base/SHA256SUMS" | Out-File -FilePath $log -Append -Encoding utf8' + #13#10 +
     '  Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sums' + #13#10 +
-    '  $matches = Get-Content -LiteralPath $sums | Where-Object { $_ -match "^\s*([A-Fa-f0-9]{64})\s+\*?RR-Pilot-App-Setup\.exe\s*$" }' + #13#10 +
-    '  if (-not $matches) { throw "SHA256SUMS does not contain a valid RR-Pilot-App-Setup.exe entry." }' + #13#10 +
-    '  $match = [regex]::Match([string]$matches[0], "^\s*([A-Fa-f0-9]{64})\s+\*?RR-Pilot-App-Setup\.exe\s*$")' + #13#10 +
-    '  $expected = $match.Groups[1].Value.ToLowerInvariant()' + #13#10 +
+    '  $checksumLines = Get-Content -LiteralPath $sums | Where-Object { $_ -match "^\s*([A-Fa-f0-9]{64})\s+\*?RR-Pilot-App-Setup\.exe\s*$" }' + #13#10 +
+    '  if (-not $checksumLines) { throw "SHA256SUMS does not contain a valid RR-Pilot-App-Setup.exe entry." }' + #13#10 +
+    '  $checksumMatch = [regex]::Match([string]$checksumLines[0], "^\s*([A-Fa-f0-9]{64})\s+\*?RR-Pilot-App-Setup\.exe\s*$")' + #13#10 +
+    '  if (-not $checksumMatch.Success) { throw "Could not parse the Windows installer checksum." }' + #13#10 +
+    '  $expected = $checksumMatch.Groups[1].Value.ToLowerInvariant()' + #13#10 +
     '  "Downloading the Windows application installer." | Out-File -FilePath $log -Append -Encoding utf8' + #13#10 +
     '  Invoke-WebRequest -UseBasicParsing -Uri "$base/RR-Pilot-App-Setup.exe" -OutFile $installer' + #13#10 +
     '  $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()' + #13#10 +
