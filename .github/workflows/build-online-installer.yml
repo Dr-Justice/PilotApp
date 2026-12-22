@@ -23,7 +23,7 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" build/windows/OnlineInstaller.iss
           if ($LASTEXITCODE -ne 0) { throw 'Online installer compilation failed.' }
       - name: Publish fixed online installer
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: online-installer
           name: RR Pilot App Online Installer
