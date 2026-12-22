@@ -29,6 +29,7 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
+from auto_update import check_for_updates
 
 APP_VERSION = "1.0"
 TELEMETRY_ENDPOINT = "https://raccoonops.org/telemetry"
@@ -687,7 +688,6 @@ class Companion:
         self._outbound_queue = queue.Queue(maxsize=1)
         self._outbound_thread = None
         self._outbound_stop = threading.Event()
-        self._ship_wireframe_render_key = None
 
         self.callsign = tk.StringVar()
         self.flight_password = tk.StringVar()
@@ -968,18 +968,6 @@ class Companion:
         aircraft = self._card(outer, "01  /  PLATFORM & CREW STATUS", compact=True)
         self.own_ship_label = ttk.Label(aircraft, text="SHIP  /  —", style="Card.TLabel")
         # Show the ship identity only while the pilot is seated in a vehicle.
-        # Ship hull wireframe visualization
-        self.ship_wireframe_label = tk.Label(
-            aircraft,
-            bg=self.colors["bg"],
-            bd=0,
-            highlightthickness=0
-        )
-        self.ship_wireframe_label.pack(fill="x", pady=(0, 12))
-
-        self._ship_wireframe_source = None
-        self._ship_wireframe_photo = None
-        self._ship_wireframe_name = None
         # The Aircraft card switches between vehicle systems while seated and
         # player survival/environment status while on foot or in EVA.
         self.seated_aircraft_frame = ttk.Frame(aircraft, style="Card.TFrame")
@@ -1049,106 +1037,6 @@ class Companion:
         self.flight_poll_thread = threading.Thread(target=self._flight_poll_loop, daemon=True)
         self.flight_poll_thread.start()
 
-    def _load_ship_wireframe(self, ship_name):
-        """Load a matching ship wireframe from the application assets."""
-        if not ship_name:
-            return None
-
-        wireframe_dir = RESOURCE_DIR / "assets" / "Wireframes"
-
-        ship_key = ship_name.strip().lower()
-
-        ship_files = {
-            "gladius": "Gladius.png",
-            "c8r": "C8R.png",
-        }
-
-        filename = ship_files.get(ship_key)
-
-        if not filename:
-            return None
-
-        image_path = wireframe_dir / filename
-
-        if not image_path.is_file():
-            self.log(f"SHIP WIREFRAME MISSING: {image_path}")
-            return None
-
-        try:
-            from PIL import Image
-            return Image.open(image_path).convert("RGBA")
-        except Exception as exc:
-            self.log(f"SHIP WIREFRAME LOAD FAILED: {exc}")
-            return None
-
-
-    def _update_ship_wireframe(self, ship_name, hull_health):
-        """Render the ship wireframe with a left-to-right hull depletion mask."""
-        from PIL import Image, ImageDraw, ImageTk
-
-        if not hasattr(self, "ship_wireframe_label"):
-            return
-
-        if not ship_name:
-            self.ship_wireframe_label.configure(image="")
-            self._ship_wireframe_photo = None
-            self._ship_wireframe_source = None
-            self._ship_wireframe_name = None
-            self._ship_wireframe_render_key = None
-            return
-
-        if ship_name != self._ship_wireframe_name:
-            self._ship_wireframe_source = self._load_ship_wireframe(ship_name)
-            self._ship_wireframe_name = ship_name
-
-        source = self._ship_wireframe_source
-
-        if source is None:
-            self.ship_wireframe_label.configure(image="")
-            self._ship_wireframe_photo = None
-            self._ship_wireframe_render_key = None
-            return
-
-        try:
-            percent = float(hull_health)
-            if not 0.0 <= percent <= 100.0:
-                raise ValueError("Hull health outside expected range")
-        except (TypeError, ValueError):
-            percent = None
-
-        render_key = (ship_name, None if percent is None else round(percent, 1))
-        if render_key == self._ship_wireframe_render_key:
-            return
-
-        rendered = source.copy()
-
-        if percent is not None:
-            # The original wireframe is retained as the permanent outline.
-            # A separate translucent hull layer is clipped from the left.
-            width, height = rendered.size
-            fill_width = int(width * percent / 100.0)
-
-            hull_layer = Image.new("RGBA", rendered.size, (35, 210, 255, 0))
-            hull_alpha = Image.new("L", rendered.size, 0)
-
-            if fill_width > 0:
-                ImageDraw.Draw(hull_alpha).rectangle(
-                    (width - fill_width, 0, width, height),
-                    fill=105
-                )
-
-            hull_layer.putalpha(hull_alpha)
-            rendered = Image.alpha_composite(rendered, hull_layer)
-
-        # Preserve aspect ratio while fitting the existing card width.
-        target_width = 800
-        target_height = int(target_width * rendered.height / rendered.width)
-
-        rendered.thumbnail((target_width, target_height), Image.Resampling.LANCZOS)
-
-        self._ship_wireframe_photo = ImageTk.PhotoImage(rendered)
-        self.ship_wireframe_label.configure(image=self._ship_wireframe_photo)
-        self._ship_wireframe_render_key = render_key
     def _make_health_bar(self, parent, label, base_color, hull=False):
         frame = tk.Frame(parent, bg=self.colors["bg"], padx=10, pady=9)
         tk.Label(frame, text=label, bg=self.colors["bg"], fg=self.colors["muted"],
@@ -1499,8 +1387,6 @@ class Companion:
             self._set_health_bar(self.shield_bar, None)
             self._set_health_bar(self.hull_bar, None)
 
-        if hasattr(self, "ship_wireframe_label"):
-            self._update_ship_wireframe(None, None)
         if close_after:
             self.root.destroy()
             return
@@ -1607,7 +1493,6 @@ class Companion:
         if hasattr(self, "shield_bar"):
             self._set_health_bar(self.shield_bar, shield)
             self._set_health_bar(self.hull_bar, hull)
-            self._update_ship_wireframe(ship or "", hull)
         self._update_own_status()
 
     def log(self, message):
@@ -1693,7 +1578,6 @@ class Companion:
         if hasattr(self, "shield_bar"):
             self.root.after(0, self._set_health_bar, self.shield_bar, None)
             self.root.after(0, self._set_health_bar, self.hull_bar, None)
-            self.root.after(0, self._update_ship_wireframe, None, None)
         if hasattr(self, "player_status_frame") and hasattr(self, "seated_aircraft_frame"):
             if self.seated_aircraft_frame.winfo_manager():
                 self.seated_aircraft_frame.pack_forget()
@@ -1957,7 +1841,7 @@ class Companion:
         seated = locomotion == 3
         if seated:
             if not self.own_ship_label.winfo_manager():
-                self.own_ship_label.pack(anchor="w", pady=(12, 10), before=self.ship_wireframe_label)
+                self.own_ship_label.pack(anchor="w", pady=(12, 10))
             if self.player_status_frame.winfo_manager():
                 self.player_status_frame.pack_forget()
             if not self.seated_aircraft_frame.winfo_manager():
@@ -2567,6 +2451,18 @@ if __name__ == "__main__":
             root.iconphoto(True, tk.PhotoImage(file=str(RESOURCE_DIR / "assets" / "lungs_breathability.png")))
         except Exception:
             pass
-    Companion(root)
+    app = Companion(root)
+    # Check for a newer stable GitHub release after the main window is ready.
+    # Network failures never prevent the Pilot App from launching.
+    root.after(
+        1500,
+        lambda: check_for_updates(
+            root,
+            APP_VERSION,
+            APP_DIR,
+            frozen=getattr(sys, "frozen", False),
+            close_callback=app.close,
+        ),
+    )
     root.mainloop()
 

@@ -17,6 +17,16 @@ jobs:
         with:
             ref: ${{ github.sha }}
             fetch-depth: 0
+      - name: Set application version from release tag
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($version -eq 'main' -or $version -eq 'master') { $version = '1.0' }
+          $path = 'pilot_app/companion.py'
+          $content = Get-Content -Raw $path
+          $content = [regex]::Replace($content, '(?m)^APP_VERSION = ".*"$', "APP_VERSION = `"$version`"")
+          Set-Content -Path $path -Value $content -NoNewline -Encoding utf8
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -29,7 +39,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/installer | Out-Null
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" build/windows/PilotApp.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:APP_VERSION" build/windows/PilotApp.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
       - uses: actions/upload-artifact@v6
         with:
@@ -44,6 +54,19 @@ jobs:
         with:
             ref: ${{ github.sha }}
             fetch-depth: 0
+      - name: Set application version from release tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$VERSION" == "main" || "$VERSION" == "master" ]]; then VERSION="1.0"; fi
+          python3 - "$VERSION" <<'PY'
+          import pathlib, re, sys
+          path = pathlib.Path("pilot_app/companion.py")
+          source = path.read_text(encoding="utf-8")
+          source, count = re.subn(r'(?m)^APP_VERSION = ".*"$', f'APP_VERSION = "{sys.argv[1]}"', source, count=1)
+          if count != 1:
+              raise SystemExit("Could not set APP_VERSION in companion.py")
+          path.write_text(source, encoding="utf-8")
+          PY
       - name: Install Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y python3-venv python3-tk tk-dev dpkg-dev xdotool xclip wl-clipboard libglib2.0-0
       - name: Build bundled application
@@ -145,6 +168,10 @@ jobs:
           copy_asset 'RR-Pilot-App-Setup-*.exe' release-assets/RR-Pilot-App-Setup.exe
           copy_asset 'rr-pilot-app_*.deb' release-assets/rr-pilot-app.deb
           copy_asset 'rr-pilot-app-*.pkg.tar.zst' release-assets/rr-pilot-app.pkg.tar.zst
+          (
+            cd release-assets
+            sha256sum RR-Pilot-App-Setup.exe rr-pilot-app.deb rr-pilot-app.pkg.tar.zst > SHA256SUMS
+          )
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -153,3 +180,4 @@ jobs:
             release-assets/RR-Pilot-App-Setup.exe
             release-assets/rr-pilot-app.deb
             release-assets/rr-pilot-app.pkg.tar.zst
+            release-assets/SHA256SUMS

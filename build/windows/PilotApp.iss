@@ -1,5 +1,7 @@
 #define MyAppName "RR Pilot App"
-#define MyAppVersion "1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0"
+#endif
 #define MyAppPublisher "RR Operations"
 #define MyAppExeName "PilotApp.exe"
 
@@ -23,6 +25,11 @@ PrivilegesRequired=lowest
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+
+[InstallDelete]
+; Remove the previous PyInstaller runtime tree before copying the new one.
+; User settings and logs live outside {app} and are not touched.
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\..\dist\PilotApp\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

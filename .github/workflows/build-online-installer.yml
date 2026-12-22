@@ -1,0 +1,34 @@
+name: Build version-independent online installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  online-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - name: Build online installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/installer | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" build/windows/OnlineInstaller.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Online installer compilation failed.' }
+      - name: Publish fixed online installer
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: online-installer
+          name: RR Pilot App Online Installer
+          body: Version-independent bootstrap installer. It downloads the latest stable Pilot App release when launched.
+          make_latest: false
+          files: |
+            dist/installer/RR-Pilot-App-Online-Installer.exe
+            build/linux/install-latest.sh
