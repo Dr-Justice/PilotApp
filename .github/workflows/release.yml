@@ -8,10 +8,12 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   windows:
     runs-on: windows-latest
+    environment: release-signing
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,6 +35,24 @@ jobs:
       - name: Build Windows application
         shell: pwsh
         run: ./build/windows/build_windows.ps1
+      - name: Azure login
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign Windows application files
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: https://wus2.codesigning.azure.net/
+          signing-account-name: RROpsSigning
+          certificate-profile-name: RRPilotAppPublic
+          files-folder: ${{ github.workspace }}\dist\PilotApp
+          files-folder-filter: exe,dll
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
       - name: Build Windows installer
@@ -41,6 +61,17 @@ jobs:
           New-Item -ItemType Directory -Force dist/installer | Out-Null
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:APP_VERSION" build/windows/PilotApp.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
+      - name: Sign Windows installer
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: https://wus2.codesigning.azure.net/
+          signing-account-name: RROpsSigning
+          certificate-profile-name: RRPilotAppPublic
+          files-folder: ${{ github.workspace }}\dist\installer
+          files-folder-filter: RR-Pilot-App-Setup-*.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
       - uses: actions/upload-artifact@v6
         with:
           name: windows-installer
