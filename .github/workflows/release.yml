@@ -29,11 +29,7 @@ jobs:
       - name: Set and verify application version
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          } else {
-            $version = $env:RELEASE_VERSION
-          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $version = $env:GITHUB_REF_NAME -replace '^v', '' } else { $version = $env:RELEASE_VERSION }
           if ($version -notmatch '^\d+(\.\d+){1,2}$') { throw "Invalid or missing release version: '$version'" }
           $path = 'pilot_app/companion.py'
           $content = Get-Content -Raw $path
@@ -44,7 +40,6 @@ jobs:
           Set-Content -Path $path -Value $content -NoNewline -Encoding utf8
           $verify = Select-String -Path $path -Pattern '^APP_VERSION\s*=\s*"([^"]+)"\s*$'
           if (-not $verify -or $verify.Matches[0].Groups[1].Value -ne $version) { throw 'APP_VERSION verification failed.' }
-          Write-Host "Verified APP_VERSION=$version"
           "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - uses: actions/setup-python@v7
         with:
@@ -97,9 +92,9 @@ jobs:
 
   linux-deb:
     runs-on: ubuntu-22.04
-    steps:
     env:
       RELEASE_VERSION: ${{ inputs.release_version }}
+    steps:
       - uses: actions/checkout@v7
         with:
             ref: ${{ github.sha }}
