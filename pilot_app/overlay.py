@@ -1,4 +1,4 @@
-"""Movable, independently scalable FPS HUD panels for RR Pilot App."""
+"""Fullscreen transparent FPS overlay with independently editable HUD panels."""
 from __future__ import annotations
 
 import ctypes
@@ -11,6 +11,7 @@ logger = getLogger("pilot_app")
 
 class FPSOverlay:
     KEY_COLOR = "#010203"
+    EDIT_TINT = "#536675"
     PANEL = "#08131b"
     PANEL_ALT = "#0b1b25"
     BORDER = "#245064"
@@ -19,14 +20,6 @@ class FPSOverlay:
     ACCENT = "#70e0ce"
     DOWNED = "#ff5967"
     DEAD = "#aeb4b7"
-
-    # Global Windows hotkey: Ctrl+Shift+F10.
-    HOTKEY_ID = 0x5252
-    MOD_CONTROL = 0x0002
-    MOD_SHIFT = 0x0004
-    VK_F10 = 0x79
-    WM_HOTKEY = 0x0312
-    PM_REMOVE = 0x0001
 
     def __init__(self, root, foreground_check=None):
         self.root = root
@@ -37,14 +30,33 @@ class FPSOverlay:
         self._poll_id = None
         self._hotkey_user32 = None
         self._hotkey_down = False
-        self._windows = []
-        self._geometries = {}
+        self._drag = {}
+        self._resize = {}
+        self.panel_visible = {"waypoint": True, "squad": True}
 
+        # One fullscreen, borderless overlay surface. It is colour-key
+        # transparent outside edit mode and lightly tinted while editing.
+        self.overlay_window = tk.Toplevel(root)
+        self.overlay_window.withdraw()
+        self.overlay_window.overrideredirect(True)
+        self.overlay_window.geometry(
+            f"{self.overlay_window.winfo_screenwidth()}x"
+            f"{self.overlay_window.winfo_screenheight()}+0+0"
+        )
+        self.overlay_window.configure(bg=self.KEY_COLOR)
+        self.overlay_window.attributes("-topmost", True)
+        try:
+            self.overlay_window.wm_attributes("-transparentcolor", self.KEY_COLOR)
+        except tk.TclError:
+            logger.exception("Fullscreen overlay colour-key transparency unavailable")
+
+        # The two content surfaces are independent borderless owned windows.
+        # They remain separate so each can be positioned and scaled freely.
         self.waypoint_window = self._create_panel_window(
-            "waypoint", "RR Waypoint HUD", "330x105+24+24"
+            "waypoint", "330x105+24+24"
         )
         self.squad_window = self._create_panel_window(
-            "squad", "RR Squad HUD", "330x150+24+145"
+            "squad", "330x150+24+145"
         )
 
         self.waypoint_panel = tk.Frame(
@@ -52,6 +64,9 @@ class FPSOverlay:
             highlightthickness=1, highlightbackground=self.BORDER, bd=0
         )
         self.waypoint_panel.pack(fill="both", expand=True)
+        self.waypoint_editbar = self._make_editbar(
+            self.waypoint_panel, "waypoint", "WAYPOINT"
+        )
         tk.Label(
             self.waypoint_panel, text="ACTIVE WAYPOINT", bg=self.PANEL,
             fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
@@ -66,51 +81,136 @@ class FPSOverlay:
             bg=self.PANEL, fg=self.MUTED, font=("Consolas", 7), anchor="w"
         )
         self.nav_note.pack(fill="x", padx=12, pady=(0, 8))
+        self.waypoint_resize = self._make_resize_grip(
+            self.waypoint_panel, "waypoint"
+        )
 
         self.squad_panel = tk.Frame(
             self.squad_window, bg=self.PANEL,
             highlightthickness=1, highlightbackground=self.BORDER, bd=0
         )
         self.squad_panel.pack(fill="both", expand=True)
+        self.squad_editbar = self._make_editbar(
+            self.squad_panel, "squad", "SQUAD STATUS"
+        )
         tk.Label(
             self.squad_panel, text="SQUAD STATUS", bg=self.PANEL,
             fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
         ).pack(fill="x", padx=12, pady=(8, 4))
         self.squad_frame = tk.Frame(self.squad_panel, bg=self.PANEL)
         self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
+        self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
 
         self._render_squad()
-        for window in self._windows:
-            window.deiconify()
-            window.lift()
+        self.overlay_window.deiconify()
+        self.waypoint_window.deiconify()
+        self.squad_window.deiconify()
         self._register_global_hotkey()
+        self._apply_edit_mode()
         self._schedule_poll()
 
-    def _create_panel_window(self, key, title, geometry):
-        window = tk.Toplevel(self.root)
+    def _create_panel_window(self, key, geometry):
+        window = tk.Toplevel(self.overlay_window)
         window.withdraw()
         window.overrideredirect(True)
-        window.title(title)
         window.geometry(geometry)
-        window.minsize(190, 65)
-        window.configure(bg=self.KEY_COLOR)
+        window.minsize(190, 75)
+        window.configure(bg=self.PANEL)
         window.attributes("-topmost", True)
         window.resizable(False, False)
-        try:
-            window.wm_attributes("-transparentcolor", self.KEY_COLOR)
-        except tk.TclError:
-            # Preserve legibility if colour-key transparency is unavailable.
-            window.configure(bg=self.PANEL)
-            logger.exception("Colour-key transparency unavailable for %s HUD", key)
-        self._windows.append(window)
-        self._geometries[key] = geometry
         return window
+
+    def _make_editbar(self, parent, key, label):
+        bar = tk.Frame(parent, bg="#173342", height=25)
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+        title = tk.Label(
+            bar, text=label, bg="#173342", fg=self.TEXT,
+            font=("Consolas", 8, "bold"), anchor="w"
+        )
+        title.pack(side="left", fill="both", expand=True, padx=(8, 4))
+        title.bind("<ButtonPress-1>", lambda e, k=key: self._start_drag(e, k))
+        title.bind("<B1-Motion>", lambda e, k=key: self._drag_window(e, k))
+        title.bind("<ButtonRelease-1>", lambda e: self._stop_drag(e))
+        toggle = tk.Button(
+            bar, text="HIDE", command=lambda k=key: self._toggle_panel(k),
+            bg="#244655", fg=self.TEXT, activebackground="#326174",
+            activeforeground=self.TEXT, relief="flat", bd=0,
+            font=("Consolas", 7, "bold"), padx=7, pady=1
+        )
+        toggle.pack(side="right", padx=(2, 6), pady=3)
+        bar._visibility_button = toggle
+        return bar
+
+    def _make_resize_grip(self, parent, key):
+        grip = tk.Label(
+            parent, text="◢", bg=self.PANEL, fg=self.ACCENT,
+            font=("Segoe UI Symbol", 12), cursor="size_nw_se"
+        )
+        grip.place(relx=1.0, rely=1.0, anchor="se", x=-3, y=-2)
+        grip.bind("<ButtonPress-1>", lambda e, k=key: self._start_resize(e, k))
+        grip.bind("<B1-Motion>", lambda e, k=key: self._resize_window(e, k))
+        grip.bind("<ButtonRelease-1>", lambda e: self._stop_resize(e))
+        return grip
+
+    def _panel_window(self, key):
+        return self.waypoint_window if key == "waypoint" else self.squad_window
+
+    def _start_drag(self, event, key):
+        window = self._panel_window(key)
+        self._drag[key] = (event.x_root - window.winfo_x(),
+                           event.y_root - window.winfo_y())
+
+    def _drag_window(self, event, key):
+        if key not in self._drag:
+            return
+        dx, dy = self._drag[key]
+        window = self._panel_window(key)
+        window.geometry(f"+{event.x_root - dx}+{event.y_root - dy}")
+
+    def _stop_drag(self, _event):
+        self._drag.clear()
+
+    def _start_resize(self, event, key):
+        window = self._panel_window(key)
+        self._resize[key] = (
+            event.x_root, event.y_root, window.winfo_width(),
+            window.winfo_height()
+        )
+
+    def _resize_window(self, event, key):
+        if key not in self._resize:
+            return
+        sx, sy, sw, sh = self._resize[key]
+        width = max(190, sw + event.x_root - sx)
+        height = max(75, sh + event.y_root - sy)
+        window = self._panel_window(key)
+        window.geometry(f"{width}x{height}+{window.winfo_x()}+{window.winfo_y()}")
+
+    def _stop_resize(self, _event):
+        self._resize.clear()
+
+    def _toggle_panel(self, key):
+        self.panel_visible[key] = not self.panel_visible[key]
+        self._apply_panel_visibility(key)
+
+    def _apply_panel_visibility(self, key):
+        window = self._panel_window(key)
+        visible = self.panel_visible[key]
+        if self.edit_mode:
+            window.deiconify()
+            window.attributes("-alpha", 1.0 if visible else 0.70)
+        elif visible:
+            window.deiconify()
+            window.attributes("-alpha", 1.0)
+        else:
+            window.withdraw()
+
+        bar = self.waypoint_editbar if key == "waypoint" else self.squad_editbar
+        bar._visibility_button.configure(text="HIDE" if visible else "SHOW")
 
     def _register_global_hotkey(self):
         if os.name == "nt":
-            # GetAsyncKeyState is polled from Tk's UI thread, so the shortcut
-            # works globally without relying on another library or a second
-            # Windows message pump consuming WM_HOTKEY messages.
             self._hotkey_user32 = ctypes.WinDLL("user32", use_last_error=True)
             self._hotkey_user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
             self._hotkey_user32.GetAsyncKeyState.restype = ctypes.c_short
@@ -120,14 +220,13 @@ class FPSOverlay:
                 "<Control-Shift-F10>",
                 lambda _event: self.toggle_edit_mode()
             )
-            logger.info("FPS HUD edit hotkey is application-local: Ctrl+Shift+F10")
 
     def _poll_global_hotkey(self):
         if os.name != "nt" or self._hotkey_user32 is None:
             return
         pressed = all(
             self._hotkey_user32.GetAsyncKeyState(key) & 0x8000
-            for key in (0x11, 0x10, 0x79)  # Ctrl, Shift, F10
+            for key in (0x11, 0x10, 0x79)
         )
         if pressed and not self._hotkey_down:
             self.toggle_edit_mode()
@@ -135,28 +234,36 @@ class FPSOverlay:
 
     def toggle_edit_mode(self):
         self.edit_mode = not self.edit_mode
-        for window in self._windows:
-            key = "waypoint" if window is self.waypoint_window else "squad"
-            if self.edit_mode:
-                self._geometries[key] = window.geometry()
-                window.overrideredirect(False)
-                window.title(
-                    "RR Waypoint HUD — EDIT MODE" if key == "waypoint"
-                    else "RR Squad HUD — EDIT MODE"
+        self._apply_edit_mode()
+        logger.info("FPS HUD edit mode %s",
+                    "enabled" if self.edit_mode else "disabled")
+
+    def _apply_edit_mode(self):
+        if self.edit_mode:
+            # In edit mode the fullscreen surface is a subtle translucent tint.
+            try:
+                self.overlay_window.wm_attributes("-transparentcolor", "")
+                self.overlay_window.attributes("-alpha", 0.18)
+            except tk.TclError:
+                logger.exception("Could not apply edit-mode overlay tint")
+            self.overlay_window.configure(bg=self.EDIT_TINT)
+            self.overlay_window.deiconify()
+            self.overlay_window.lift()
+            self.overlay_window.focus_force()
+        else:
+            self.overlay_window.attributes("-alpha", 1.0)
+            self.overlay_window.configure(bg=self.KEY_COLOR)
+            try:
+                self.overlay_window.wm_attributes(
+                    "-transparentcolor", self.KEY_COLOR
                 )
-                window.resizable(True, True)
-                window.minsize(190, 65)
-                window.attributes("-topmost", True)
-                window.lift()
-            else:
-                self._geometries[key] = window.geometry()
-                window.overrideredirect(True)
-                window.title("RR Waypoint HUD" if key == "waypoint" else "RR Squad HUD")
-                window.resizable(False, False)
-                window.geometry(self._geometries[key])
-                window.attributes("-topmost", True)
-                window.lift()
-        logger.info("FPS HUD edit mode %s", "enabled" if self.edit_mode else "disabled")
+            except tk.TclError:
+                logger.exception("Could not restore transparent overlay surface")
+
+        for key in ("waypoint", "squad"):
+            self._apply_panel_visibility(key)
+            self._panel_window(key).attributes("-topmost", True)
+            self._panel_window(key).lift()
 
     def set_context(self, in_game: bool, seated: bool):
         # Visibility is intentionally forced during this rendering milestone.
@@ -229,18 +336,19 @@ class FPSOverlay:
             ).pack(side="right", padx=(4, 7), pady=4)
 
     def _schedule_poll(self):
-        if not self.waypoint_window.winfo_exists():
+        if not self.overlay_window.winfo_exists():
             return
         try:
             self._poll_global_hotkey()
-            for window in self._windows:
-                window.attributes("-topmost", True)
-                if not self.edit_mode:
-                    window.overrideredirect(True)
+            self.overlay_window.attributes("-topmost", True)
+            for key in ("waypoint", "squad"):
+                window = self._panel_window(key)
+                if self.edit_mode or self.panel_visible[key]:
+                    window.attributes("-topmost", True)
         except Exception:
             logger.exception("FPS HUD window poll failed")
         finally:
-            if self.waypoint_window.winfo_exists():
+            if self.overlay_window.winfo_exists():
                 self._poll_id = self.root.after(50, self._schedule_poll)
 
     def close(self):
@@ -250,6 +358,8 @@ class FPSOverlay:
             except tk.TclError:
                 pass
             self._poll_id = None
-        for window in self._windows:
+        for window in (
+            self.waypoint_window, self.squad_window, self.overlay_window
+        ):
             if window.winfo_exists():
                 window.destroy()
