@@ -219,8 +219,13 @@ class FPSOverlay:
             self._native_hwnd = hwnd
             self._raise_without_activation()
         except Exception:
-            # Visibility is still useful if a window manager rejects click-through.
-            pass
+            # Do not silently discard native-window failures: the overlay can
+            # otherwise appear to be running while Windows rejects its HWND
+            # styles or topmost operation.
+            from logging import getLogger
+            getLogger("pilot_app").exception(
+                "FPS overlay could not configure its native Windows window"
+            )
 
     def _raise_without_activation(self):
         """Reassert topmost z-order without stealing keyboard focus from the game."""
