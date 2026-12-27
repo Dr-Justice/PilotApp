@@ -762,13 +762,14 @@ class Companion:
                 self.log(f"Could not save Pilot App preferences: {exc}")
 
     def _configure_theme(self):
-        # Modern operations-center palette with restrained military avionics cues.
+        # Raccoon Raccoons organization palette: black, charcoal, silver,
+        # and yellow reserved for highlights and active-state indicators.
         self.colors = {
-            "bg": "#070D12", "surface": "#0A151D", "panel": "#0A151D",
-            "panel_alt": "#10232D", "border": "#294955", "text": "#DCEAF0",
-            "muted": "#8299A4", "accent": "#70E0CE", "accent_active": "#B2FFF1",
-            "amber": "#E7B65D", "danger": "#F06B68", "button": "#102A35",
-            "entry": "#08131B", "white": "#F3FAFC", "cyan": "#57C7F0",
+            "bg": "#000000", "surface": "#171717", "panel": "#171717",
+            "panel_alt": "#252525", "border": "#505050", "text": "#EBEBEB",
+            "muted": "#929292", "accent": "#FFEB00", "accent_active": "#FFEB00",
+            "amber": "#BDBDBD", "danger": "#F06B68", "button": "#252525",
+            "entry": "#101010", "white": "#FFFFFF", "cyan": "#BDBDBD",
         }
         self.root.configure(bg=self.colors["bg"])
         style = ttk.Style(self.root)
@@ -811,15 +812,17 @@ class Companion:
                         font=("Bahnschrift", 10), relief="flat", borderwidth=0)
         style.map("TButton", background=[("active", c["panel_alt"]), ("disabled", c["surface"])],
                   foreground=[("disabled", "#667984")])
-        style.configure("Accent.TButton", background="#14564F", foreground=c["white"],
-                        bordercolor=c["accent"], relief="flat", borderwidth=0)
-        style.map("Accent.TButton", background=[("active", "#1B7569")])
+        # Primary actions remain neutral; organizational yellow is reserved
+        # for highlights and active-state indicators rather than button fills.
+        style.configure("Accent.TButton", background=c["button"], foreground=c["text"],
+                        bordercolor=c["border"], relief="flat", borderwidth=0)
+        style.map("Accent.TButton", background=[("active", c["panel_alt"])])
         style.configure("Danger.TButton", background="#642F36", foreground=c["white"],
                         bordercolor=c["danger"], relief="flat", borderwidth=0)
         style.map("Danger.TButton", background=[("active", "#873B43")])
         style.configure("TCheckbutton", background=c["panel"], foreground=c["text"],
                         font=("Bahnschrift", 10))
-        style.map("TCheckbutton", foreground=[("active", c["accent_active"])])
+        style.map("TCheckbutton", foreground=[("active", c["accent"])])
 
     def _clear_screen(self):
         # Remove screen-specific global wheel bindings before destroying the
