@@ -86,7 +86,9 @@ class FPSOverlay:
                 telemetry = member.get("telemetry") or {}
                 state = str(member.get("life_state", member.get("condition",
                              telemetry.get("life_state", telemetry.get("condition", "ACTIVE"))))).upper()
-                if state in {"DEAD", "DIED"}:
+                if member.get("in_game") is False:
+                    state, color = "NOT IN GAME", "#82969D"
+                elif state in {"DEAD", "DIED"}:
                     state, color = "DEAD", "#AAB1B5"
                 elif state in {"DOWNED", "INCAPACITATED", "UNCONSCIOUS"}:
                     state, color = "DOWNED", "#FF6573"
