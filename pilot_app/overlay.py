@@ -84,6 +84,8 @@ class FPSOverlay:
         self.waypoint_resize = self._make_resize_grip(
             self.waypoint_panel, "waypoint"
         )
+        self.waypoint_editbar.pack_forget()
+        self.waypoint_resize.place_forget()
 
         self.squad_panel = tk.Frame(
             self.squad_window, bg=self.PANEL,
@@ -100,6 +102,8 @@ class FPSOverlay:
         self.squad_frame = tk.Frame(self.squad_panel, bg=self.PANEL)
         self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
         self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
+        self.squad_editbar.pack_forget()
+        self.squad_resize.place_forget()
 
         self._render_squad()
         self.overlay_window.deiconify()
@@ -261,6 +265,18 @@ class FPSOverlay:
                 logger.exception("Could not restore transparent overlay surface")
 
         for key in ("waypoint", "squad"):
+            editbar = self.waypoint_editbar if key == "waypoint" else self.squad_editbar
+            grip = self.waypoint_resize if key == "waypoint" else self.squad_resize
+            if self.edit_mode:
+                if not editbar.winfo_manager():
+                    editbar.pack(fill="x", before=(
+                        self.waypoint_panel.winfo_children()[1]
+                        if key == "waypoint" else self.squad_panel.winfo_children()[1]
+                    ))
+                grip.place(relx=1.0, rely=1.0, anchor="se", x=-3, y=-2)
+            else:
+                editbar.pack_forget()
+                grip.place_forget()
             self._apply_panel_visibility(key)
             self._panel_window(key).attributes("-topmost", True)
             self._panel_window(key).lift()
