@@ -1,12 +1,12 @@
-"""Passive, context-aware FPS HUD overlay for RR Pilot App.
-
-The overlay deliberately consumes already-collected server roster data. It does
-not read game memory, inject input, capture the screen, or issue game commands.
-"""
+"""Movable, independently scalable FPS HUD panels for RR Pilot App."""
 from __future__ import annotations
 
+import ctypes
 import os
 import tkinter as tk
+from logging import getLogger
+
+logger = getLogger("pilot_app")
 
 
 class FPSOverlay:
@@ -20,77 +20,166 @@ class FPSOverlay:
     DOWNED = "#ff5967"
     DEAD = "#aeb4b7"
 
-    def __init__(self, root, foreground_check):
+    # Global Windows hotkey: Ctrl+Shift+F10.
+    HOTKEY_ID = 0x5252
+    MOD_CONTROL = 0x0002
+    MOD_SHIFT = 0x0004
+    VK_F10 = 0x79
+    WM_HOTKEY = 0x0312
+    PM_REMOVE = 0x0001
+
+    def __init__(self, root, foreground_check=None):
         self.root = root
         self.foreground_check = foreground_check
         self.members = []
         self._squad_signature = None
-        self.enabled = False
-        self.in_game = False
-        self.seated = False
-        self._visible = False
+        self.edit_mode = False
         self._poll_id = None
+        self._hotkey_registered = False
+        self._hotkey_user32 = None
+        self._windows = []
+        self._geometries = {}
 
-        # Transparent HUD surface. Keep the panel itself opaque while making
-        # the unused window area transparent through Tk's Windows colour key.
-        # Click-through/native extended styles remain disabled in this step.
-        self.window = tk.Toplevel(root)
-        self.window.overrideredirect(True)
-        self.window.geometry("330x130+24+24")
-        self.window.configure(bg=self.KEY_COLOR)
-        self.window.attributes("-topmost", True)
-        self.window.resizable(False, False)
-        try:
-            self.window.wm_attributes("-transparentcolor", self.KEY_COLOR)
-        except tk.TclError:
-            self.window.configure(bg=self.PANEL)
-            from logging import getLogger
-            getLogger("pilot_app").exception(
-                "FPS overlay colour-key transparency is unavailable; using opaque fallback"
-            )
-
-        self.panel = tk.Frame(
-            self.window, bg=self.PANEL, highlightthickness=1,
-            highlightbackground=self.BORDER, bd=0
+        self.waypoint_window = self._create_panel_window(
+            "waypoint", "RR Waypoint HUD", "330x105+24+24"
         )
-        self.panel.pack(fill="both", expand=True)
+        self.squad_window = self._create_panel_window(
+            "squad", "RR Squad HUD", "330x150+24+145"
+        )
 
-        self.nav_header = tk.Label(
-            self.panel, text="ACTIVE WAYPOINT", bg=self.PANEL,
+        self.waypoint_panel = tk.Frame(
+            self.waypoint_window, bg=self.PANEL,
+            highlightthickness=1, highlightbackground=self.BORDER, bd=0
+        )
+        self.waypoint_panel.pack(fill="both", expand=True)
+        tk.Label(
+            self.waypoint_panel, text="ACTIVE WAYPOINT", bg=self.PANEL,
             fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
-        )
-        self.nav_header.pack(fill="x", padx=12, pady=(9, 1))
+        ).pack(fill="x", padx=12, pady=(9, 1))
         self.waypoint_name = tk.Label(
-            self.panel, text="NO ACTIVE WAYPOINT", bg=self.PANEL,
+            self.waypoint_panel, text="NO ACTIVE WAYPOINT", bg=self.PANEL,
             fg=self.TEXT, font=("Bahnschrift", 12, "bold"), anchor="w"
         )
         self.waypoint_name.pack(fill="x", padx=12, pady=(0, 7))
         self.nav_note = tk.Label(
-            self.panel, text="NAVIGATION DATA UNAVAILABLE", bg=self.PANEL,
-            fg=self.MUTED, font=("Consolas", 7), anchor="w"
+            self.waypoint_panel, text="NAVIGATION DATA UNAVAILABLE",
+            bg=self.PANEL, fg=self.MUTED, font=("Consolas", 7), anchor="w"
         )
         self.nav_note.pack(fill="x", padx=12, pady=(0, 8))
 
-        self.separator = tk.Frame(self.panel, bg=self.BORDER, height=1)
-        self.separator.pack(fill="x", padx=10)
-
-        self.squad_header = tk.Label(
-            self.panel, text="SQUAD STATUS", bg=self.PANEL,
-            fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
+        self.squad_panel = tk.Frame(
+            self.squad_window, bg=self.PANEL,
+            highlightthickness=1, highlightbackground=self.BORDER, bd=0
         )
-        self.squad_header.pack(fill="x", padx=12, pady=(8, 4))
-        self.squad_frame = tk.Frame(self.panel, bg=self.PANEL)
-        self.squad_frame.pack(fill="x", padx=10, pady=(0, 9))
+        self.squad_panel.pack(fill="both", expand=True)
+        tk.Label(
+            self.squad_panel, text="SQUAD STATUS", bg=self.PANEL,
+            fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
+        ).pack(fill="x", padx=12, pady=(8, 4))
+        self.squad_frame = tk.Frame(self.squad_panel, bg=self.PANEL)
+        self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
 
         self._render_squad()
-        self.window.deiconify()
-        self.window.lift()
+        for window in self._windows:
+            window.deiconify()
+            window.lift()
+        self._register_global_hotkey()
         self._schedule_poll()
 
+    def _create_panel_window(self, key, title, geometry):
+        window = tk.Toplevel(self.root)
+        window.withdraw()
+        window.overrideredirect(True)
+        window.title(title)
+        window.geometry(geometry)
+        window.minsize(190, 65)
+        window.configure(bg=self.KEY_COLOR)
+        window.attributes("-topmost", True)
+        window.resizable(False, False)
+        try:
+            window.wm_attributes("-transparentcolor", self.KEY_COLOR)
+        except tk.TclError:
+            # Preserve legibility if colour-key transparency is unavailable.
+            window.configure(bg=self.PANEL)
+            logger.exception("Colour-key transparency unavailable for %s HUD", key)
+        self._windows.append(window)
+        self._geometries[key] = geometry
+        return window
+
+    def _register_global_hotkey(self):
+        if os.name != "nt":
+            # Fallback is application-local on non-Windows platforms.
+            self.root.bind_all("<Control-Shift-F10>", lambda _event: self.toggle_edit_mode())
+            logger.info("FPS HUD edit hotkey is application-local: Ctrl+Shift+F10")
+            return
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.RegisterHotKey.argtypes = (
+                ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_uint
+            )
+            user32.RegisterHotKey.restype = ctypes.c_int
+            ok = user32.RegisterHotKey(
+                None, self.HOTKEY_ID,
+                self.MOD_CONTROL | self.MOD_SHIFT, self.VK_F10
+            )
+            if not ok:
+                raise ctypes.WinError(ctypes.get_last_error())
+            self._hotkey_user32 = user32
+            self._hotkey_registered = True
+            logger.info("Registered global FPS HUD edit hotkey: Ctrl+Shift+F10")
+        except Exception:
+            logger.exception("Could not register global FPS HUD edit hotkey")
+
+    def _poll_global_hotkey(self):
+        if not self._hotkey_registered:
+            return
+        class MSG(ctypes.Structure):
+            _fields_ = [
+                ("hwnd", ctypes.c_void_p), ("message", ctypes.c_uint),
+                ("wParam", ctypes.c_size_t), ("lParam", ctypes.c_ssize_t),
+                ("time", ctypes.c_uint), ("pt_x", ctypes.c_long),
+                ("pt_y", ctypes.c_long),
+            ]
+        msg = MSG()
+        self._hotkey_user32.PeekMessageW.argtypes = (
+            ctypes.POINTER(MSG), ctypes.c_void_p, ctypes.c_uint,
+            ctypes.c_uint, ctypes.c_uint
+        )
+        self._hotkey_user32.PeekMessageW.restype = ctypes.c_int
+        while self._hotkey_user32.PeekMessageW(
+            ctypes.byref(msg), None, self.WM_HOTKEY, self.WM_HOTKEY, self.PM_REMOVE
+        ):
+            if msg.wParam == self.HOTKEY_ID:
+                self.toggle_edit_mode()
+
+    def toggle_edit_mode(self):
+        self.edit_mode = not self.edit_mode
+        for window in self._windows:
+            key = "waypoint" if window is self.waypoint_window else "squad"
+            if self.edit_mode:
+                self._geometries[key] = window.geometry()
+                window.overrideredirect(False)
+                window.title(
+                    "RR Waypoint HUD — EDIT MODE" if key == "waypoint"
+                    else "RR Squad HUD — EDIT MODE"
+                )
+                window.resizable(True, True)
+                window.minsize(190, 65)
+                window.attributes("-topmost", True)
+                window.lift()
+            else:
+                self._geometries[key] = window.geometry()
+                window.overrideredirect(True)
+                window.title("RR Waypoint HUD" if key == "waypoint" else "RR Squad HUD")
+                window.resizable(False, False)
+                window.geometry(self._geometries[key])
+                window.attributes("-topmost", True)
+                window.lift()
+        logger.info("FPS HUD edit mode %s", "enabled" if self.edit_mode else "disabled")
+
     def set_context(self, in_game: bool, seated: bool):
-        self.in_game = bool(in_game)
-        self.seated = bool(seated)
-        self._sync_visibility()
+        # Visibility is intentionally forced during this rendering milestone.
+        return
 
     def set_squad(self, members):
         incoming = list(members or [])
@@ -105,8 +194,9 @@ class FPSOverlay:
         self._render_squad()
 
     def set_waypoint(self, name=None, detail=None):
-        # Reserved for the authenticated waypoint API integration.
-        self.waypoint_name.configure(text=(str(name).strip() if name else "NO ACTIVE WAYPOINT"))
+        self.waypoint_name.configure(
+            text=(str(name).strip() if name else "NO ACTIVE WAYPOINT")
+        )
         self.nav_note.configure(
             text=(str(detail).strip() if detail else "NAVIGATION DATA UNAVAILABLE")
         )
@@ -128,28 +218,23 @@ class FPSOverlay:
         return "ACTIVE"
 
     def _render_squad(self):
-        if not self.window.winfo_exists():
+        if not self.squad_window.winfo_exists():
             return
         for child in self.squad_frame.winfo_children():
             child.destroy()
-
         if not self.members:
             tk.Label(
                 self.squad_frame, text="NO SQUAD TELEMETRY",
                 bg=self.PANEL, fg=self.MUTED,
                 font=("Consolas", 8), anchor="w"
             ).pack(fill="x", padx=2, pady=2)
-            self._fit()
             return
-
         for member in self.members:
             name = str(member.get("pilot") or "UNKNOWN")
             state = self._condition(member)
             color = {
-                "ACTIVE": self.ACCENT,
-                "DOWNED": self.DOWNED,
-                "DEAD": self.DEAD,
-                "NOT IN GAME": self.MUTED,
+                "ACTIVE": self.ACCENT, "DOWNED": self.DOWNED,
+                "DEAD": self.DEAD, "NOT IN GAME": self.MUTED,
             }[state]
             row = tk.Frame(self.squad_frame, bg=self.PANEL_ALT)
             row.pack(fill="x", pady=2)
@@ -161,132 +246,21 @@ class FPSOverlay:
                 row, text=state, bg=self.PANEL_ALT, fg=color,
                 font=("Consolas", 8, "bold"), anchor="e"
             ).pack(side="right", padx=(4, 7), pady=4)
-        self._fit()
-
-    def _fit(self):
-        rows = max(1, len(self.members))
-        height = min(440, 105 + rows * 25)
-        width = 330
-        self.window.geometry(f"{width}x{height}+24+24")
-
-    def _sync_visibility(self):
-        # Temporary render diagnostic: force the HUD window visible so its
-        # native rendering can be tested independently of telemetry, seat
-        # state, and foreground-process detection.
-        should_show = True
-        if should_show and not self._visible:
-            self.window.deiconify()
-            self.window.lift()
-            self._visible = True
-        elif not should_show and self._visible:
-            self.window.withdraw()
-            self._visible = False
-
-    def _apply_clickthrough(self):
-        if os.name != "nt":
-            return
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
-            # Tk's winfo_id() can identify the client child HWND. Resolve its
-            # owning top-level HWND using pointer-sized Win32 declarations.
-            user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
-            user32.GetAncestor.restype = wintypes.HWND
-            GA_ROOT = 2
-            hwnd = user32.GetAncestor(wintypes.HWND(self.window.winfo_id()), GA_ROOT)
-            if not hwnd:
-                raise ctypes.WinError(ctypes.get_last_error())
-
-            GWL_EXSTYLE = -20
-            WS_EX_LAYERED = 0x00080000
-            WS_EX_TRANSPARENT = 0x00000020
-            WS_EX_TOOLWINDOW = 0x00000080
-            WS_EX_NOACTIVATE = 0x08000000
-
-            get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
-            set_style = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
-            get_style.argtypes = (wintypes.HWND, ctypes.c_int)
-            get_style.restype = ctypes.c_ssize_t
-            set_style.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t)
-            set_style.restype = ctypes.c_ssize_t
-
-            ctypes.set_last_error(0)
-            style = get_style(hwnd, GWL_EXSTYLE)
-            error = ctypes.get_last_error()
-            if style == 0 and error:
-                raise ctypes.WinError(error)
-
-            ctypes.set_last_error(0)
-            set_style(
-                hwnd, GWL_EXSTYLE,
-                style | WS_EX_LAYERED | WS_EX_TRANSPARENT |
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-            )
-            error = ctypes.get_last_error()
-            if error:
-                raise ctypes.WinError(error)
-
-            self._native_hwnd = hwnd
-            self._raise_without_activation()
-        except Exception:
-            # Do not silently discard native-window failures: the overlay can
-            # otherwise appear to be running while Windows rejects its HWND
-            # styles or topmost operation.
-            from logging import getLogger
-            getLogger("pilot_app").exception(
-                "FPS overlay could not configure its native Windows window"
-            )
-
-    def _raise_without_activation(self):
-        """Reassert topmost z-order without stealing keyboard focus from the game."""
-        if os.name != "nt":
-            return
-        hwnd = getattr(self, "_native_hwnd", None)
-        if not hwnd:
-            return
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.SetWindowPos.argtypes = (
-            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, ctypes.c_int, wintypes.UINT
-        )
-        user32.SetWindowPos.restype = wintypes.BOOL
-        HWND_TOPMOST = wintypes.HWND(-1)
-        SWP_NOSIZE = 0x0001
-        SWP_NOMOVE = 0x0002
-        SWP_NOACTIVATE = 0x0010
-        SWP_SHOWWINDOW = 0x0040
-        ok = user32.SetWindowPos(
-            hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW
-        )
-        if not ok:
-            raise ctypes.WinError(ctypes.get_last_error())
 
     def _schedule_poll(self):
-        if not self.window.winfo_exists():
+        if not self.waypoint_window.winfo_exists():
             return
         try:
-            # Temporary diagnostic mode: do not require Star Citizen to own
-            # foreground focus. Telemetry and seated-state gating still apply.
-            self.enabled = True
-            self._sync_visibility()
-            if self._visible:
-                # Keep the simple diagnostic window above ordinary desktop windows.
-                self.window.attributes("-topmost", True)
-        except Exception as exc:
-            # Keep the poll alive and leave a useful diagnostic in the app log.
-            try:
-                from logging import getLogger
-                getLogger("pilot_app").exception("FPS overlay poll failed: %s", exc)
-            except Exception:
-                pass
+            self._poll_global_hotkey()
+            for window in self._windows:
+                window.attributes("-topmost", True)
+                if not self.edit_mode:
+                    window.overrideredirect(True)
+        except Exception:
+            logger.exception("FPS HUD window poll failed")
         finally:
-            if self.window.winfo_exists():
-                self._poll_id = self.root.after(500, self._schedule_poll)
+            if self.waypoint_window.winfo_exists():
+                self._poll_id = self.root.after(50, self._schedule_poll)
 
     def close(self):
         if self._poll_id is not None:
@@ -295,5 +269,12 @@ class FPSOverlay:
             except tk.TclError:
                 pass
             self._poll_id = None
-        if self.window.winfo_exists():
-            self.window.destroy()
+        if self._hotkey_registered:
+            try:
+                self._hotkey_user32.UnregisterHotKey(None, self.HOTKEY_ID)
+            except Exception:
+                logger.exception("Could not unregister FPS HUD edit hotkey")
+            self._hotkey_registered = False
+        for window in self._windows:
+            if window.winfo_exists():
+                window.destroy()
