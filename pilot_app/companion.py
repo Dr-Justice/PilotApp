@@ -1477,12 +1477,22 @@ class Companion:
         with self._telemetry_ui_lock:
             state = self._telemetry_ui_state
             self._telemetry_ui_pending = False
-        if not state or not self.flight_connected:
+        if not state:
             return
 
+        # The FPS HUD is an independent interface. Its game-presence and seat
+        # state must be updated from local telemetry even when the legacy Pilot
+        # Operations screen is not connected to a Flight or being refreshed.
         locomotion, vitals, breathable, ship, instruments, hull, shield = state
         if hasattr(self, "fps_overlay"):
-            self.fps_overlay.set_context(in_game=True, seated=locomotion in (3, "3"))
+            self.fps_overlay.set_context(
+                in_game=True, seated=locomotion in (3, "3")
+            )
+
+        # Everything below this point belongs to the legacy Pilot Operations UI.
+        if not self.flight_connected:
+            return
+
         self._render_player_status(locomotion, vitals, breathable)
         self.ship_status.set(f"Ship: {ship or '—'}")
         if instruments:
