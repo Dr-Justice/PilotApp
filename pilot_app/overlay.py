@@ -347,21 +347,25 @@ class FPSOverlay:
             self._panel_window(key).lift()
 
     def set_context(self, in_game: bool, seated: bool):
-        # Visibility is intentionally forced during this rendering milestone.
-        return
-
+        # Seat state comes only from explicit enter/leave-seat telemetry events.
+        new_mode = "PILOT" if in_game and seated else "FPS"
+        if new_mode != self.mode:
+            self.mode = new_mode
+            title = "FLIGHT MEMBERS" if self.mode == "PILOT" else "SQUAD MEMBERS"
+            self.squad_editbar.winfo_children()[0].configure(text=title)
+            self.squad_panel.winfo_children()[1].configure(text=title)
+            self._squad_signature = None
+            self._render_squad()
     def set_squad(self, members):
         incoming = list(members or [])
-        signature = tuple(
-            (str(item.get("pilot") or "UNKNOWN"), self._condition(item))
-            for item in incoming
-        )
+        signature = tuple((str(item.get("pilot") or "UNKNOWN"),
+                           self._condition(item), self._member_metrics(item))
+                          for item in incoming)
         if signature == self._squad_signature:
             return
         self.members = incoming
         self._squad_signature = signature
         self._render_squad()
-
     def set_waypoint(self, name=None, detail=None):
         self.waypoint_name.configure(
             text=(str(name).strip() if name else "NO ACTIVE WAYPOINT")
@@ -386,36 +390,65 @@ class FPSOverlay:
             return "DOWNED"
         return "ACTIVE"
 
+    @staticmethod
+    def _number(value):
+        try:
+            number = float(value)
+            if number != number:
+                return None
+            return max(0.0, min(100.0, number))
+        except (TypeError, ValueError):
+            return None
+
+    def _member_metrics(self, member):
+        telemetry = member.get("telemetry") or {}
+        vitals = telemetry.get("actor_vitals") or telemetry.get("vitals") or {}
+        if self.mode == "PILOT":
+            return (self._number(telemetry.get("hull_health")),
+                    self._number(telemetry.get("shield_health")))
+        return (self._number(vitals.get("HEALTH", vitals.get("health", telemetry.get("health")))),)
+
     def _render_squad(self):
         if not self.squad_window.winfo_exists():
             return
         for child in self.squad_frame.winfo_children():
             child.destroy()
         if not self.members:
-            tk.Label(
-                self.squad_frame, text="NO SQUAD TELEMETRY",
-                bg=self.PANEL, fg=self.MUTED,
-                font=("Consolas", 8), anchor="w"
-            ).pack(fill="x", padx=2, pady=2)
+            label = "NO FLIGHT TELEMETRY" if self.mode == "PILOT" else "NO SQUAD TELEMETRY"
+            tk.Label(self.squad_frame, text=label, bg=self.PANEL, fg=self.MUTED,
+                     font=("Consolas", 8), anchor="w").pack(fill="x", padx=2, pady=2)
             return
         for member in self.members:
             name = str(member.get("pilot") or "UNKNOWN")
             state = self._condition(member)
-            color = {
-                "ACTIVE": self.ACCENT, "DOWNED": self.DOWNED,
-                "DEAD": self.DEAD, "NOT IN GAME": self.MUTED,
-            }[state]
-            row = tk.Frame(self.squad_frame, bg=self.PANEL_ALT)
-            row.pack(fill="x", pady=2)
-            tk.Label(
-                row, text=name, bg=self.PANEL_ALT, fg=self.TEXT,
-                font=("Bahnschrift", 9, "bold"), anchor="w"
-            ).pack(side="left", fill="x", expand=True, padx=(7, 4), pady=4)
-            tk.Label(
-                row, text=state, bg=self.PANEL_ALT, fg=color,
-                font=("Consolas", 8, "bold"), anchor="e"
-            ).pack(side="right", padx=(4, 7), pady=4)
-
+            metrics = self._member_metrics(member)
+            puck = tk.Frame(self.squad_frame, bg=self.PANEL, padx=5, pady=3)
+            puck.pack(side="left", anchor="n", padx=3, pady=3)
+            canvas = tk.Canvas(puck, width=76, height=76, bg=self.PANEL, highlightthickness=0, bd=0)
+            canvas.pack()
+            fills = {"ACTIVE":"#172b30", "DOWNED":"#681f2b", "DEAD":"#151719", "NOT IN GAME":"#292929"}
+            edges = {"ACTIVE":"#b7a900", "DOWNED":self.DOWNED, "DEAD":"#555b60", "NOT IN GAME":"#555555"}
+            canvas.create_oval(5, 5, 71, 71, fill=fills[state], outline=edges[state], width=2)
+            if state == "DOWNED":
+                canvas.create_line(12,39,22,39,28,25,35,52,43,32,49,39,64,39, fill=self.DOWNED, width=3, tags=("ekg",), smooth=True)
+            elif state == "DEAD":
+                canvas.create_text(38,38,text="☠",fill="#c0c4c6",font=("Segoe UI Symbol",31,"bold"))
+            elif state == "NOT IN GAME":
+                canvas.create_text(38,38,text="—",fill="#777777",font=("Consolas",30,"bold"))
+            tk.Label(puck, text=name, bg=self.PANEL, fg=self.TEXT, font=("Bahnschrift",8,"bold"), anchor="center").pack(fill="x",pady=(2,1))
+            if self.mode == "PILOT":
+                hull, shield = metrics
+                detail = "HULL " + ("—" if hull is None else "{:.0f}%".format(hull))
+                detail += "  SHLD " + ("—" if shield is None else "{:.0f}%".format(shield))
+                if state == "DEAD": detail = "DEAD"
+            else:
+                health = metrics[0]
+                detail = "HEALTH " + ("—" if health is None else "{:.0f}%".format(health))
+                if state == "DOWNED": detail = "DOWNED"
+                elif state == "DEAD": detail = "DEAD"
+                elif state == "NOT IN GAME": detail = "NOT CONNECTED"
+            fg = self.DOWNED if state == "DOWNED" else (self.MUTED if state in {"DEAD", "NOT IN GAME"} else self.ACCENT)
+            tk.Label(puck, text=detail, bg=self.PANEL, fg=fg, font=("Consolas",7,"bold"), anchor="center").pack(fill="x")
     def _schedule_poll(self):
         if not self.overlay_window.winfo_exists():
             return
