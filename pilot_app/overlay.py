@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
+import sys
 import tkinter as tk
+from pathlib import Path
 from logging import getLogger
 
 logger = getLogger("pilot_app")
@@ -33,6 +36,8 @@ class FPSOverlay:
         self._drag = {}
         self._resize = {}
         self.panel_visible = {"waypoint": True, "squad": True}
+        self._layout_path = self._get_layout_path()
+        self._saved_layout = self._load_layout()
 
         # One fullscreen, borderless overlay surface. It is colour-key
         # transparent outside edit mode and lightly tinted while editing.
@@ -53,10 +58,10 @@ class FPSOverlay:
         # The two content surfaces are independent borderless owned windows.
         # They remain separate so each can be positioned and scaled freely.
         self.waypoint_window = self._create_panel_window(
-            "waypoint", "330x105+24+24"
+            "waypoint", self._saved_geometry("waypoint", "330x105+24+24")
         )
         self.squad_window = self._create_panel_window(
-            "squad", "330x150+24+145"
+            "squad", self._saved_geometry("squad", "330x150+24+145")
         )
 
         self.waypoint_panel = tk.Frame(
@@ -112,6 +117,63 @@ class FPSOverlay:
         self._register_global_hotkey()
         self._apply_edit_mode()
         self._schedule_poll()
+
+    @staticmethod
+    def _get_layout_path():
+        if os.name == "nt":
+            base = Path(os.environ.get("APPDATA", str(Path.home())))
+            return base / "RR Pilot App" / "overlay_layout.json"
+        if sys.platform.startswith("linux"):
+            base = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
+            return base / "rr-pilot-app" / "overlay_layout.json"
+        return Path.home() / ".rr-pilot-app" / "overlay_layout.json"
+
+    def _load_layout(self):
+        try:
+            with self._layout_path.open("r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                return {}
+            visible = data.get("visible", {})
+            if isinstance(visible, dict):
+                for key in ("waypoint", "squad"):
+                    value = visible.get(key)
+                    if isinstance(value, bool):
+                        self.panel_visible[key] = value
+            return data
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, TypeError):
+            logger.exception("Could not load FPS HUD layout from %s", self._layout_path)
+            return {}
+
+    def _saved_geometry(self, key, default):
+        panels = self._saved_layout.get("panels", {})
+        panel = panels.get(key, {}) if isinstance(panels, dict) else {}
+        geometry = panel.get("geometry") if isinstance(panel, dict) else None
+        if not isinstance(geometry, str):
+            return default
+        # Accept only Tk geometry strings containing dimensions and position.
+        import re
+        if re.fullmatch(r"\d+x\d+[+-]\d+[+-]\d+", geometry):
+            return geometry
+        return default
+
+    def _save_layout(self):
+        try:
+            panels = {
+                "waypoint": {"geometry": self.waypoint_window.winfo_geometry()},
+                "squad": {"geometry": self.squad_window.winfo_geometry()},
+            }
+            data = {"panels": panels, "visible": dict(self.panel_visible)}
+            self._layout_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self._layout_path.with_suffix(".json.tmp")
+            with temporary.open("w", encoding="utf-8") as handle:
+                json.dump(data, handle, indent=2)
+                handle.write("\n")
+            temporary.replace(self._layout_path)
+        except (OSError, tk.TclError):
+            logger.exception("Could not save FPS HUD layout to %s", self._layout_path)
 
     def _create_panel_window(self, key, geometry):
         window = tk.Toplevel(self.overlay_window)
@@ -174,6 +236,7 @@ class FPSOverlay:
 
     def _stop_drag(self, _event):
         self._drag.clear()
+        self._save_layout()
 
     def _start_resize(self, event, key):
         window = self._panel_window(key)
@@ -193,10 +256,12 @@ class FPSOverlay:
 
     def _stop_resize(self, _event):
         self._resize.clear()
+        self._save_layout()
 
     def _toggle_panel(self, key):
         self.panel_visible[key] = not self.panel_visible[key]
         self._apply_panel_visibility(key)
+        self._save_layout()
 
     def _apply_panel_visibility(self, key):
         window = self._panel_window(key)
@@ -368,6 +433,7 @@ class FPSOverlay:
                 self._poll_id = self.root.after(50, self._schedule_poll)
 
     def close(self):
+        self._save_layout()
         if self._poll_id is not None:
             try:
                 self.root.after_cancel(self._poll_id)
