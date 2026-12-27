@@ -813,7 +813,12 @@ class Companion:
         # Remove screen-specific global wheel bindings before destroying the
         # previous canvas, preventing stale callbacks after reconnecting.
         self.root.unbind_all("<MouseWheel>")
-        persistent = []
+        # The FPS overlay is a separate Toplevel owned by the root. Preserve
+        # it while replacing the legacy settings/operations screen; otherwise
+        # the first screen transition destroys the overlay and its child HUDs.
+        overlay_window = getattr(getattr(self, "fps_overlay", None),
+                                 "overlay_window", None)
+        persistent = [overlay_window] if overlay_window is not None else []
         for child in self.root.winfo_children():
             if child not in persistent:
                 child.destroy()
