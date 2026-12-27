@@ -31,15 +31,23 @@ class FPSOverlay:
         self._visible = False
         self._poll_id = None
 
-        # Diagnostic baseline: use an ordinary opaque Tk top-level window.
-        # Transparency, click-through styles, and native HWND manipulation are
-        # deliberately disabled until basic window rendering is verified.
+        # Transparent HUD surface. Keep the panel itself opaque while making
+        # the unused window area transparent through Tk's Windows colour key.
+        # Click-through/native extended styles remain disabled in this step.
         self.window = tk.Toplevel(root)
-        self.window.title("RR FPS HUD - Render Test")
+        self.window.overrideredirect(True)
         self.window.geometry("330x130+24+24")
-        self.window.configure(bg=self.PANEL)
+        self.window.configure(bg=self.KEY_COLOR)
         self.window.attributes("-topmost", True)
         self.window.resizable(False, False)
+        try:
+            self.window.wm_attributes("-transparentcolor", self.KEY_COLOR)
+        except tk.TclError:
+            self.window.configure(bg=self.PANEL)
+            from logging import getLogger
+            getLogger("pilot_app").exception(
+                "FPS overlay colour-key transparency is unavailable; using opaque fallback"
+            )
 
         self.panel = tk.Frame(
             self.window, bg=self.PANEL, highlightthickness=1,
