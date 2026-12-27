@@ -175,27 +175,73 @@ class FPSOverlay:
             return
         try:
             import ctypes
-            hwnd = self.window.winfo_id()
             user32 = ctypes.windll.user32
+            # Tk's winfo_id() can identify the client child HWND. Apply styles
+            # to the actual top-level window so click-through and z-order work
+            # against the game window.
+            GA_ROOT = 2
+            hwnd = user32.GetAncestor(self.window.winfo_id(), GA_ROOT)
+            if not hwnd:
+                raise OSError("Could not resolve the overlay top-level HWND")
+
             GWL_EXSTYLE = -20
             WS_EX_LAYERED = 0x00080000
             WS_EX_TRANSPARENT = 0x00000020
             WS_EX_TOOLWINDOW = 0x00000080
-            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            user32.SetWindowLongW(
+            WS_EX_NOACTIVATE = 0x08000000
+            get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+            set_style = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+            style = get_style(hwnd, GWL_EXSTYLE)
+            set_style(
                 hwnd, GWL_EXSTYLE,
-                style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
+                style | WS_EX_LAYERED | WS_EX_TRANSPARENT |
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
             )
+            self._native_hwnd = hwnd
+            self._raise_without_activation()
         except Exception:
             # Visibility is still useful if a window manager rejects click-through.
             pass
 
+    def _raise_without_activation(self):
+        """Reassert topmost z-order without stealing keyboard focus from the game."""
+        if os.name != "nt":
+            return
+        hwnd = getattr(self, "_native_hwnd", None)
+        if not hwnd:
+            return
+        import ctypes
+        user32 = ctypes.windll.user32
+        HWND_TOPMOST = -1
+        SWP_NOSIZE = 0x0001
+        SWP_NOMOVE = 0x0002
+        SWP_NOACTIVATE = 0x0010
+        SWP_SHOWWINDOW = 0x0040
+        user32.SetWindowPos(
+            hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+        )
+
     def _schedule_poll(self):
         if not self.window.winfo_exists():
             return
-        self.enabled = bool(self.foreground_check())
-        self._sync_visibility()
-        self._poll_id = self.root.after(500, self._schedule_poll)
+        try:
+            self.enabled = bool(self.foreground_check())
+            self._sync_visibility()
+            if self._visible:
+                # DirectX/fullscreen transitions can reorder ordinary Tk
+                # topmost windows. Reassert topmost without activating the HUD.
+                self._raise_without_activation()
+        except Exception as exc:
+            # Keep the poll alive and leave a useful diagnostic in the app log.
+            try:
+                from logging import getLogger
+                getLogger("pilot_app").exception("FPS overlay poll failed: %s", exc)
+            except Exception:
+                pass
+        finally:
+            if self.window.winfo_exists():
+                self._poll_id = self.root.after(500, self._schedule_poll)
 
     def close(self):
         if self._poll_id is not None:
