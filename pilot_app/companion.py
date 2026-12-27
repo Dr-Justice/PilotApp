@@ -1478,9 +1478,10 @@ class Companion:
         # Operations screen is not connected to a Flight or being refreshed.
         locomotion, vitals, breathable, ship, instruments, hull, shield = state
         if hasattr(self, "fps_overlay"):
-            self.fps_overlay.set_context(
-                in_game=True, seated=locomotion in (3, "3")
-            )
+            # Seat state is event-driven; locomotion can remain stale after exit.
+            with self.lock:
+                seated = bool(self.pilot_is_seated)
+            self.fps_overlay.set_context(in_game=True, seated=seated)
 
         # Everything below this point belongs to the legacy Pilot Operations UI.
         if not self.flight_connected:
