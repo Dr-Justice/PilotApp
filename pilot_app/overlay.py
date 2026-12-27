@@ -376,8 +376,7 @@ class FPSOverlay:
             text=(str(detail).strip() if detail else "NAVIGATION DATA UNAVAILABLE")
         )
 
-    @staticmethod
-    def _condition(member):
+    def _condition(self, member):
         if member.get("in_game") is False:
             return "NOT IN GAME"
         telemetry = member.get("telemetry") or {}
