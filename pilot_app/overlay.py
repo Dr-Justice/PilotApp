@@ -1,0 +1,199 @@
+"""Passive, context-aware FPS HUD overlay for RR Pilot App.
+
+The overlay deliberately consumes already-collected server roster data. It does
+not read game memory, inject input, capture the screen, or issue game commands.
+"""
+from __future__ import annotations
+
+import os
+import tkinter as tk
+
+
+class FPSOverlay:
+    KEY_COLOR = "#010203"
+    PANEL = "#08131b"
+    PANEL_ALT = "#0b1b25"
+    BORDER = "#245064"
+    TEXT = "#d9edf2"
+    MUTED = "#78929d"
+    ACCENT = "#70e0ce"
+    DOWNED = "#ff5967"
+    DEAD = "#aeb4b7"
+
+    def __init__(self, root, foreground_check):
+        self.root = root
+        self.foreground_check = foreground_check
+        self.members = []
+        self.enabled = False
+        self.in_game = False
+        self.seated = False
+        self._visible = False
+        self._poll_id = None
+
+        self.window = tk.Toplevel(root)
+        self.window.withdraw()
+        self.window.overrideredirect(True)
+        self.window.attributes("-topmost", True)
+        self.window.configure(bg=self.KEY_COLOR)
+        try:
+            self.window.wm_attributes("-transparentcolor", self.KEY_COLOR)
+        except tk.TclError:
+            # Non-Windows window managers may not support colour-key transparency.
+            self.window.configure(bg=self.PANEL)
+
+        self.panel = tk.Frame(
+            self.window, bg=self.PANEL, highlightthickness=1,
+            highlightbackground=self.BORDER, bd=0
+        )
+        self.panel.pack(fill="both", expand=True)
+
+        self.nav_header = tk.Label(
+            self.panel, text="ACTIVE WAYPOINT", bg=self.PANEL,
+            fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
+        )
+        self.nav_header.pack(fill="x", padx=12, pady=(9, 1))
+        self.waypoint_name = tk.Label(
+            self.panel, text="NO ACTIVE WAYPOINT", bg=self.PANEL,
+            fg=self.TEXT, font=("Bahnschrift", 12, "bold"), anchor="w"
+        )
+        self.waypoint_name.pack(fill="x", padx=12, pady=(0, 7))
+        self.nav_note = tk.Label(
+            self.panel, text="NAVIGATION DATA UNAVAILABLE", bg=self.PANEL,
+            fg=self.MUTED, font=("Consolas", 7), anchor="w"
+        )
+        self.nav_note.pack(fill="x", padx=12, pady=(0, 8))
+
+        self.separator = tk.Frame(self.panel, bg=self.BORDER, height=1)
+        self.separator.pack(fill="x", padx=10)
+
+        self.squad_header = tk.Label(
+            self.panel, text="SQUAD STATUS", bg=self.PANEL,
+            fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
+        )
+        self.squad_header.pack(fill="x", padx=12, pady=(8, 4))
+        self.squad_frame = tk.Frame(self.panel, bg=self.PANEL)
+        self.squad_frame.pack(fill="x", padx=10, pady=(0, 9))
+
+        self._render_squad()
+        self._schedule_poll()
+
+    def set_context(self, in_game: bool, seated: bool):
+        self.in_game = bool(in_game)
+        self.seated = bool(seated)
+        self._sync_visibility()
+
+    def set_squad(self, members):
+        self.members = list(members or [])
+        self._render_squad()
+
+    def set_waypoint(self, name=None, detail=None):
+        # Reserved for the authenticated waypoint API integration.
+        self.waypoint_name.configure(text=(str(name).strip() if name else "NO ACTIVE WAYPOINT"))
+        self.nav_note.configure(
+            text=(str(detail).strip() if detail else "NAVIGATION DATA UNAVAILABLE")
+        )
+
+    @staticmethod
+    def _condition(member):
+        if member.get("in_game") is False:
+            return "NOT IN GAME"
+        telemetry = member.get("telemetry") or {}
+        raw = member.get(
+            "life_state",
+            member.get("condition", telemetry.get("life_state", telemetry.get("condition")))
+        )
+        state = str(raw or "ACTIVE").strip().upper()
+        if state in {"DEAD", "DIED"}:
+            return "DEAD"
+        if state in {"DOWNED", "INCAPACITATED", "UNCONSCIOUS"}:
+            return "DOWNED"
+        return "ACTIVE"
+
+    def _render_squad(self):
+        if not self.window.winfo_exists():
+            return
+        for child in self.squad_frame.winfo_children():
+            child.destroy()
+
+        if not self.members:
+            tk.Label(
+                self.squad_frame, text="NO SQUAD TELEMETRY",
+                bg=self.PANEL, fg=self.MUTED,
+                font=("Consolas", 8), anchor="w"
+            ).pack(fill="x", padx=2, pady=2)
+            self._fit()
+            return
+
+        for member in self.members:
+            name = str(member.get("pilot") or "UNKNOWN")
+            state = self._condition(member)
+            color = {
+                "ACTIVE": self.ACCENT,
+                "DOWNED": self.DOWNED,
+                "DEAD": self.DEAD,
+                "NOT IN GAME": self.MUTED,
+            }[state]
+            row = tk.Frame(self.squad_frame, bg=self.PANEL_ALT)
+            row.pack(fill="x", pady=2)
+            tk.Label(
+                row, text=name, bg=self.PANEL_ALT, fg=self.TEXT,
+                font=("Bahnschrift", 9, "bold"), anchor="w"
+            ).pack(side="left", fill="x", expand=True, padx=(7, 4), pady=4)
+            tk.Label(
+                row, text=state, bg=self.PANEL_ALT, fg=color,
+                font=("Consolas", 8, "bold"), anchor="e"
+            ).pack(side="right", padx=(4, 7), pady=4)
+        self._fit()
+
+    def _fit(self):
+        rows = max(1, len(self.members))
+        height = min(440, 105 + rows * 25)
+        width = 330
+        self.window.geometry(f"{width}x{height}+24+24")
+
+    def _sync_visibility(self):
+        should_show = self.enabled and self.in_game and not self.seated
+        if should_show and not self._visible:
+            self.window.deiconify()
+            self._visible = True
+            self._apply_clickthrough()
+        elif not should_show and self._visible:
+            self.window.withdraw()
+            self._visible = False
+
+    def _apply_clickthrough(self):
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            hwnd = self.window.winfo_id()
+            user32 = ctypes.windll.user32
+            GWL_EXSTYLE = -20
+            WS_EX_LAYERED = 0x00080000
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_TOOLWINDOW = 0x00000080
+            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(
+                hwnd, GWL_EXSTYLE,
+                style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
+            )
+        except Exception:
+            # Visibility is still useful if a window manager rejects click-through.
+            pass
+
+    def _schedule_poll(self):
+        if not self.window.winfo_exists():
+            return
+        self.enabled = bool(self.foreground_check())
+        self._sync_visibility()
+        self._poll_id = self.root.after(500, self._schedule_poll)
+
+    def close(self):
+        if self._poll_id is not None:
+            try:
+                self.root.after_cancel(self._poll_id)
+            except tk.TclError:
+                pass
+            self._poll_id = None
+        if self.window.winfo_exists():
+            self.window.destroy()
