@@ -29,6 +29,8 @@ class FPSOverlay:
         self.foreground_check = foreground_check
         self.members = []
         self._squad_signature = None
+        self.mode = "FPS"
+        self._pulse_phase = 0
         self.edit_mode = False
         self._poll_id = None
         self._hotkey_user32 = None
@@ -386,7 +388,7 @@ class FPSOverlay:
         state = str(raw or "ACTIVE").strip().upper()
         if state in {"DEAD", "DIED"}:
             return "DEAD"
-        if state in {"DOWNED", "INCAPACITATED", "UNCONSCIOUS"}:
+        if state in {"DOWNED", "INCAPACITATED", "UNCONSCIOUS"} and self.mode != "PILOT":
             return "DOWNED"
         return "ACTIVE"
 
@@ -454,6 +456,12 @@ class FPSOverlay:
             return
         try:
             self._poll_global_hotkey()
+            self._pulse_phase = (self._pulse_phase + 1) % 8
+            if self.mode == "FPS":
+                for puck in self.squad_frame.winfo_children():
+                    for child in puck.winfo_children():
+                        if isinstance(child, tk.Canvas) and child.find_withtag("ekg"):
+                            child.itemconfigure("ekg", width=4 if self._pulse_phase < 4 else 2)
             self.overlay_window.attributes("-topmost", True)
             for key in ("waypoint", "squad"):
                 window = self._panel_window(key)
