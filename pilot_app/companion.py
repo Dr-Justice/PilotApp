@@ -479,97 +479,83 @@ class SciToggle(tk.Frame):
     def _draw(self, *_args):
         from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
+        c = self.colors
         active = bool(self.variable.get())
         self.value.configure(text=self.on_text if active else self.off_text)
         scale, width, height = 4, 96, 48
         im = Image.new("RGBA", (width*scale, height*scale), (0, 0, 0, 0))
-
-        # Soft shadow under the entire metal housing.
         shadow = Image.new("RGBA", im.size, (0, 0, 0, 0))
-        sd = ImageDraw.Draw(shadow)
-        sd.rounded_rectangle((5*scale, 8*scale, 94*scale, 43*scale),
-                             radius=18*scale, fill=(0, 0, 0, 150))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(2.4*scale))
-        im.alpha_composite(shadow)
+        ImageDraw.Draw(shadow).rounded_rectangle(
+            (5*scale, 8*scale, 94*scale, 43*scale),
+            radius=18*scale, fill=(0, 0, 0, 150))
+        im.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(2.4*scale)))
 
-        # Outer chrome-blue bezel with a vertical metallic gradient.
         bezel = Image.new("RGBA", im.size, (0, 0, 0, 0))
         bd = ImageDraw.Draw(bezel)
         bx0, by0, bx1, by1 = 3*scale, 6*scale, 94*scale, 38*scale
+        top = c.get("white", "#FFFFFF")
+        bottom = c.get("border", "#505050")
         for y in range(by0, by1+1):
             t = (y-by0)/(by1-by0)
-            if t < .22:
-                c = self._mix("#F1FCFF", "#69C9F5", t/.22)
-            elif t < .72:
-                c = self._mix("#69C9F5", "#1476B7", (t-.22)/.50)
-            else:
-                c = self._mix("#1476B7", "#063D69", (t-.72)/.28)
-            bd.line((bx0, y, bx1, y), fill=c, width=1)
-        bezel_mask = Image.new("L", im.size, 0)
-        ImageDraw.Draw(bezel_mask).rounded_rectangle((bx0, by0, bx1, by1),
-                                                      radius=18*scale, fill=255)
-        im.alpha_composite(Image.composite(bezel, Image.new("RGBA", im.size), bezel_mask))
+            bd.line((bx0, y, bx1, y), fill=self._mix(top, bottom, t), width=1)
+        mask = Image.new("L", im.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (bx0, by0, bx1, by1), radius=18*scale, fill=255)
+        im.alpha_composite(Image.composite(bezel, Image.new("RGBA", im.size), mask))
 
-        # Fine bright rim and dark inner channel.
         d = ImageDraw.Draw(im)
         d.rounded_rectangle((5*scale, 8*scale, 92*scale, 36*scale),
-                            radius=14*scale, outline="#B9EDFF", width=scale)
+                            radius=14*scale, outline=c.get("white", "#FFFFFF"), width=scale)
         d.rounded_rectangle((8*scale, 10*scale, 89*scale, 34*scale),
-                            radius=12*scale, fill="#101A20", outline="#263C48", width=scale)
-        # Inner channel gradient gives the recessed, glassy depth.
+                            radius=12*scale, fill=c.get("entry", "#101010"),
+                            outline=c.get("border", "#505050"), width=scale)
         channel = Image.new("RGBA", im.size, (0, 0, 0, 0))
         cd = ImageDraw.Draw(channel)
         for y in range(11*scale, 34*scale):
             t = (y-11*scale)/(23*scale)
-            color = self._mix("#27343B", "#080F14", t)
-            cd.line((9*scale, y, 88*scale, y), fill=color, width=1)
+            cd.line((9*scale, y, 88*scale, y),
+                    fill=self._mix(c.get("panel_alt", "#252525"), c.get("bg", "#000000"), t),
+                    width=1)
         cm = Image.new("L", im.size, 0)
-        ImageDraw.Draw(cm).rounded_rectangle((9*scale, 11*scale, 88*scale, 33*scale),
-                                              radius=11*scale, fill=255)
+        ImageDraw.Draw(cm).rounded_rectangle(
+            (9*scale, 11*scale, 88*scale, 33*scale), radius=11*scale, fill=255)
         im.alpha_composite(Image.composite(channel, Image.new("RGBA", im.size), cm))
 
-        # Raised circular metal control. Its position indicates the state.
-        cx = (25 if not active else 72)*scale
-        cy = 22*scale
-        r = 19*scale
+        cx, cy, radius = (72 if active else 25)*scale, 22*scale, 19*scale
         knob_shadow = Image.new("RGBA", im.size, (0, 0, 0, 0))
-        ks = ImageDraw.Draw(knob_shadow)
-        ks.ellipse((cx-r, cy-r+2*scale, cx+r, cy+r+2*scale), fill=(0, 0, 0, 190))
-        knob_shadow = knob_shadow.filter(ImageFilter.GaussianBlur(1.8*scale))
-        im.alpha_composite(knob_shadow)
-
-        # Beveled outer ring.
+        ImageDraw.Draw(knob_shadow).ellipse(
+            (cx-radius, cy-radius+2*scale, cx+radius, cy+radius+2*scale),
+            fill=(0, 0, 0, 190))
+        im.alpha_composite(knob_shadow.filter(ImageFilter.GaussianBlur(1.8*scale)))
         d = ImageDraw.Draw(im)
-        d.ellipse((cx-r, cy-r, cx+r, cy+r), fill="#0A5B91", outline="#D8F6FF", width=scale)
-        d.ellipse((cx-r+scale, cy-r+scale, cx+r-scale, cy+r-scale),
-                  fill="#4DB5E5", outline="#176EAA", width=scale)
-        # Metallic face gradient.
+        accent = c.get("accent", "#FFEB00") if active else c.get("muted", "#929292")
+        accent_active = c.get("accent_active", accent)
+        d.ellipse((cx-radius, cy-radius, cx+radius, cy+radius),
+                  fill=c.get("panel_alt", "#252525"), outline=c.get("white", "#FFFFFF"), width=scale)
+        d.ellipse((cx-radius+scale, cy-radius+scale, cx+radius-scale, cy+radius-scale),
+                  fill=accent, outline=c.get("border", "#505050"), width=scale)
         face = Image.new("RGBA", im.size, (0, 0, 0, 0))
         fd = ImageDraw.Draw(face)
         fr = 14*scale
         for y in range(cy-fr, cy+fr+1):
             t = (y-(cy-fr))/(2*fr)
-            if t < .48:
-                color = self._mix("#D9F5FF", "#7FC5E8", t/.48)
-            else:
-                color = self._mix("#7FC5E8", "#D5F1FC", (t-.48)/.52)
-            fd.line((cx-fr, y, cx+fr, y), fill=color, width=1)
+            fd.line((cx-fr, y, cx+fr, y),
+                    fill=self._mix(accent_active, accent, t), width=1)
         fm = Image.new("L", im.size, 0)
         ImageDraw.Draw(fm).ellipse((cx-fr, cy-fr, cx+fr, cy+fr), fill=255)
         im.alpha_composite(Image.composite(face, Image.new("RGBA", im.size), fm))
         d = ImageDraw.Draw(im)
-        d.ellipse((cx-fr, cy-fr, cx+fr, cy+fr), outline="#3D91BD", width=scale)
+        d.ellipse((cx-fr, cy-fr, cx+fr, cy+fr),
+                  outline=c.get("border", "#505050"), width=scale)
         d.arc((cx-fr+2*scale, cy-fr+2*scale, cx+fr-2*scale, cy+fr-2*scale),
-              start=195, end=345, fill="#FFFFFF", width=scale)
-
+              start=195, end=345, fill=c.get("white", "#FFFFFF"), width=scale)
         if self._hover:
-            # Subtle highlight only; retain the reference's metallic appearance.
             overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))
-            od = ImageDraw.Draw(overlay)
-            od.rounded_rectangle((5*scale, 8*scale, 92*scale, 36*scale),
-                                 radius=14*scale, outline=(220, 248, 255, 80), width=scale)
+            ImageDraw.Draw(overlay).rounded_rectangle(
+                (5*scale, 8*scale, 92*scale, 36*scale),
+                radius=14*scale, outline=(*tuple(int(c.get("accent", "#FFEB00")[i:i+2], 16) for i in (1, 3, 5)), 100),
+                width=scale)
             im.alpha_composite(overlay)
-
         im = im.resize((width, height), Image.Resampling.LANCZOS)
         self._switch_image = ImageTk.PhotoImage(im)
         self.canvas.delete("all")
@@ -620,22 +606,21 @@ class SciButton(tk.Canvas):
         c = self.colors
         w, h = max(self.winfo_width(), 80), max(self.winfo_height(), 36)
         self.delete("all")
-        if self.kind == "accent":
-            edge, fill = c.get("accent", "#70E0CE"), "#10463F"
-        elif self.kind == "danger":
-            edge, fill = c.get("danger", "#F06B68"), "#351B22"
+        if self.kind == "danger":
+            edge, fill = c.get("danger", "#F06B68"), c.get("button", "#252525")
         else:
-            edge, fill = c.get("cyan", "#57C7F0"), "#0B202B"
+            edge, fill = c.get("border", "#505050"), c.get("button", "#252525")
         if self._hover:
-            fill = "#17404B" if self.kind != "danger" else "#54242B"
-            edge = c.get("accent_active", "#B2FFF1") if self.kind != "danger" else c.get("danger", "#F06B68")
+            fill = c.get("panel_alt", "#252525")
+            if self.kind != "danger":
+                edge = c.get("accent_active", c.get("accent", "#FFEB00"))
         if self._pressed:
-            fill = "#1B5960"
+            fill = c.get("surface", "#171717")
         cut = 10
         points = [cut, 1, w-18, 1, w-1, 12, w-1, h-cut, w-12, h-1, 1, h-1, 1, cut]
         self.create_polygon(points, fill=fill, outline=edge, width=2 if self._hover else 1)
         self.create_line(cut+3, 3, min(w-36, 42), 3, fill=edge, width=2)
-        self.create_text(w/2, h/2+1, text=self.text, fill=c.get("white", "#F3FAFC"),
+        self.create_text(w/2, h/2+1, text=self.text, fill=c.get("white", "#FFFFFF"),
                          font=("Bahnschrift", 10), anchor="center")
 
 class Companion:
