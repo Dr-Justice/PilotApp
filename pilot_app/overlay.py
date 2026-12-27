@@ -258,7 +258,9 @@ class FPSOverlay:
         if not self.window.winfo_exists():
             return
         try:
-            self.enabled = bool(self.foreground_check())
+            # Temporary diagnostic mode: do not require Star Citizen to own
+            # foreground focus. Telemetry and seated-state gating still apply.
+            self.enabled = True
             self._sync_visibility()
             if self._visible:
                 # DirectX/fullscreen transitions can reorder ordinary Tk
