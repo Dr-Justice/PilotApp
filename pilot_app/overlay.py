@@ -35,8 +35,8 @@ class FPSOverlay:
         self._squad_signature = None
         self.edit_mode = False
         self._poll_id = None
-        self._hotkey_registered = False
         self._hotkey_user32 = None
+        self._hotkey_down = False
         self._windows = []
         self._geometries = {}
 
@@ -107,50 +107,31 @@ class FPSOverlay:
         return window
 
     def _register_global_hotkey(self):
-        if os.name != "nt":
-            # Fallback is application-local on non-Windows platforms.
-            self.root.bind_all("<Control-Shift-F10>", lambda _event: self.toggle_edit_mode())
+        if os.name == "nt":
+            # GetAsyncKeyState is polled from Tk's UI thread, so the shortcut
+            # works globally without relying on another library or a second
+            # Windows message pump consuming WM_HOTKEY messages.
+            self._hotkey_user32 = ctypes.WinDLL("user32", use_last_error=True)
+            self._hotkey_user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+            self._hotkey_user32.GetAsyncKeyState.restype = ctypes.c_short
+            logger.info("Global FPS HUD edit hotkey: Ctrl+Shift+F10")
+        else:
+            self.root.bind_all(
+                "<Control-Shift-F10>",
+                lambda _event: self.toggle_edit_mode()
+            )
             logger.info("FPS HUD edit hotkey is application-local: Ctrl+Shift+F10")
-            return
-        try:
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
-            user32.RegisterHotKey.argtypes = (
-                ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_uint
-            )
-            user32.RegisterHotKey.restype = ctypes.c_int
-            ok = user32.RegisterHotKey(
-                None, self.HOTKEY_ID,
-                self.MOD_CONTROL | self.MOD_SHIFT, self.VK_F10
-            )
-            if not ok:
-                raise ctypes.WinError(ctypes.get_last_error())
-            self._hotkey_user32 = user32
-            self._hotkey_registered = True
-            logger.info("Registered global FPS HUD edit hotkey: Ctrl+Shift+F10")
-        except Exception:
-            logger.exception("Could not register global FPS HUD edit hotkey")
 
     def _poll_global_hotkey(self):
-        if not self._hotkey_registered:
+        if os.name != "nt" or self._hotkey_user32 is None:
             return
-        class MSG(ctypes.Structure):
-            _fields_ = [
-                ("hwnd", ctypes.c_void_p), ("message", ctypes.c_uint),
-                ("wParam", ctypes.c_size_t), ("lParam", ctypes.c_ssize_t),
-                ("time", ctypes.c_uint), ("pt_x", ctypes.c_long),
-                ("pt_y", ctypes.c_long),
-            ]
-        msg = MSG()
-        self._hotkey_user32.PeekMessageW.argtypes = (
-            ctypes.POINTER(MSG), ctypes.c_void_p, ctypes.c_uint,
-            ctypes.c_uint, ctypes.c_uint
+        pressed = all(
+            self._hotkey_user32.GetAsyncKeyState(key) & 0x8000
+            for key in (0x11, 0x10, 0x79)  # Ctrl, Shift, F10
         )
-        self._hotkey_user32.PeekMessageW.restype = ctypes.c_int
-        while self._hotkey_user32.PeekMessageW(
-            ctypes.byref(msg), None, self.WM_HOTKEY, self.WM_HOTKEY, self.PM_REMOVE
-        ):
-            if msg.wParam == self.HOTKEY_ID:
-                self.toggle_edit_mode()
+        if pressed and not self._hotkey_down:
+            self.toggle_edit_mode()
+        self._hotkey_down = bool(pressed)
 
     def toggle_edit_mode(self):
         self.edit_mode = not self.edit_mode
@@ -269,12 +250,6 @@ class FPSOverlay:
             except tk.TclError:
                 pass
             self._poll_id = None
-        if self._hotkey_registered:
-            try:
-                self._hotkey_user32.UnregisterHotKey(None, self.HOTKEY_ID)
-            except Exception:
-                logger.exception("Could not unregister FPS HUD edit hotkey")
-            self._hotkey_registered = False
         for window in self._windows:
             if window.winfo_exists():
                 window.destroy()
