@@ -31,16 +31,15 @@ class FPSOverlay:
         self._visible = False
         self._poll_id = None
 
+        # Diagnostic baseline: use an ordinary opaque Tk top-level window.
+        # Transparency, click-through styles, and native HWND manipulation are
+        # deliberately disabled until basic window rendering is verified.
         self.window = tk.Toplevel(root)
-        self.window.withdraw()
-        self.window.overrideredirect(True)
+        self.window.title("RR FPS HUD - Render Test")
+        self.window.geometry("330x130+24+24")
+        self.window.configure(bg=self.PANEL)
         self.window.attributes("-topmost", True)
-        self.window.configure(bg=self.KEY_COLOR)
-        try:
-            self.window.wm_attributes("-transparentcolor", self.KEY_COLOR)
-        except tk.TclError:
-            # Non-Windows window managers may not support colour-key transparency.
-            self.window.configure(bg=self.PANEL)
+        self.window.resizable(False, False)
 
         self.panel = tk.Frame(
             self.window, bg=self.PANEL, highlightthickness=1,
@@ -76,6 +75,8 @@ class FPSOverlay:
         self.squad_frame.pack(fill="x", padx=10, pady=(0, 9))
 
         self._render_squad()
+        self.window.deiconify()
+        self.window.lift()
         self._schedule_poll()
 
     def set_context(self, in_game: bool, seated: bool):
@@ -167,8 +168,8 @@ class FPSOverlay:
         should_show = True
         if should_show and not self._visible:
             self.window.deiconify()
+            self.window.lift()
             self._visible = True
-            self._apply_clickthrough()
         elif not should_show and self._visible:
             self.window.withdraw()
             self._visible = False
@@ -266,9 +267,8 @@ class FPSOverlay:
             self.enabled = True
             self._sync_visibility()
             if self._visible:
-                # DirectX/fullscreen transitions can reorder ordinary Tk
-                # topmost windows. Reassert topmost without activating the HUD.
-                self._raise_without_activation()
+                # Keep the simple diagnostic window above ordinary desktop windows.
+                self.window.attributes("-topmost", True)
         except Exception as exc:
             # Keep the poll alive and leave a useful diagnostic in the app log.
             try:
