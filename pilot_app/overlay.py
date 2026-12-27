@@ -175,28 +175,47 @@ class FPSOverlay:
             return
         try:
             import ctypes
-            user32 = ctypes.windll.user32
-            # Tk's winfo_id() can identify the client child HWND. Apply styles
-            # to the actual top-level window so click-through and z-order work
-            # against the game window.
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            # Tk's winfo_id() can identify the client child HWND. Resolve its
+            # owning top-level HWND using pointer-sized Win32 declarations.
+            user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+            user32.GetAncestor.restype = wintypes.HWND
             GA_ROOT = 2
-            hwnd = user32.GetAncestor(self.window.winfo_id(), GA_ROOT)
+            hwnd = user32.GetAncestor(wintypes.HWND(self.window.winfo_id()), GA_ROOT)
             if not hwnd:
-                raise OSError("Could not resolve the overlay top-level HWND")
+                raise ctypes.WinError(ctypes.get_last_error())
 
             GWL_EXSTYLE = -20
             WS_EX_LAYERED = 0x00080000
             WS_EX_TRANSPARENT = 0x00000020
             WS_EX_TOOLWINDOW = 0x00000080
             WS_EX_NOACTIVATE = 0x08000000
+
             get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
             set_style = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+            get_style.argtypes = (wintypes.HWND, ctypes.c_int)
+            get_style.restype = ctypes.c_ssize_t
+            set_style.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t)
+            set_style.restype = ctypes.c_ssize_t
+
+            ctypes.set_last_error(0)
             style = get_style(hwnd, GWL_EXSTYLE)
+            error = ctypes.get_last_error()
+            if style == 0 and error:
+                raise ctypes.WinError(error)
+
+            ctypes.set_last_error(0)
             set_style(
                 hwnd, GWL_EXSTYLE,
                 style | WS_EX_LAYERED | WS_EX_TRANSPARENT |
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
             )
+            error = ctypes.get_last_error()
+            if error:
+                raise ctypes.WinError(error)
+
             self._native_hwnd = hwnd
             self._raise_without_activation()
         except Exception:
@@ -211,16 +230,24 @@ class FPSOverlay:
         if not hwnd:
             return
         import ctypes
-        user32 = ctypes.windll.user32
-        HWND_TOPMOST = -1
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetWindowPos.argtypes = (
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT
+        )
+        user32.SetWindowPos.restype = wintypes.BOOL
+        HWND_TOPMOST = wintypes.HWND(-1)
         SWP_NOSIZE = 0x0001
         SWP_NOMOVE = 0x0002
         SWP_NOACTIVATE = 0x0010
         SWP_SHOWWINDOW = 0x0040
-        user32.SetWindowPos(
+        ok = user32.SetWindowPos(
             hwnd, HWND_TOPMOST, 0, 0, 0, 0,
             SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW
         )
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def _schedule_poll(self):
         if not self.window.winfo_exists():
