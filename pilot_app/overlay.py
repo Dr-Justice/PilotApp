@@ -11,13 +11,13 @@ logger = getLogger("pilot_app")
 
 class FPSOverlay:
     KEY_COLOR = "#010203"
-    EDIT_TINT = "#536675"
-    PANEL = "#08131b"
-    PANEL_ALT = "#0b1b25"
-    BORDER = "#245064"
-    TEXT = "#d9edf2"
-    MUTED = "#78929d"
-    ACCENT = "#70e0ce"
+    EDIT_TINT = "#777777"
+    PANEL = "#171717"
+    PANEL_ALT = "#242424"
+    BORDER = "#555555"
+    TEXT = "#EBEBEB"
+    MUTED = "#929292"
+    ACCENT = "#FFEB00"
     DOWNED = "#ff5967"
     DEAD = "#aeb4b7"
 
@@ -125,11 +125,11 @@ class FPSOverlay:
         return window
 
     def _make_editbar(self, parent, key, label):
-        bar = tk.Frame(parent, bg="#173342", height=25)
+        bar = tk.Frame(parent, bg="#252525", height=25)
         bar.pack(fill="x")
         bar.pack_propagate(False)
         title = tk.Label(
-            bar, text=label, bg="#173342", fg=self.TEXT,
+            bar, text=label, bg="#252525", fg=self.TEXT,
             font=("Consolas", 8, "bold"), anchor="w"
         )
         title.pack(side="left", fill="both", expand=True, padx=(8, 4))
@@ -138,7 +138,7 @@ class FPSOverlay:
         title.bind("<ButtonRelease-1>", lambda e: self._stop_drag(e))
         toggle = tk.Button(
             bar, text="HIDE", command=lambda k=key: self._toggle_panel(k),
-            bg="#244655", fg=self.TEXT, activebackground="#326174",
+            bg="#353535", fg=self.TEXT, activebackground="#454545",
             activeforeground=self.TEXT, relief="flat", bd=0,
             font=("Consolas", 7, "bold"), padx=7, pady=1
         )
