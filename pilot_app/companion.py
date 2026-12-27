@@ -30,6 +30,7 @@ from urllib.error import URLError, HTTPError
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from auto_update import check_for_updates
+from fps_overlay import FPSOverlay
 
 APP_VERSION = "1.0"
 TELEMETRY_ENDPOINT = "https://raccoonops.org/telemetry"
@@ -723,6 +724,7 @@ class Companion:
         # The window can grow freely; only the usability minimum is enforced.
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
+        self.fps_overlay = FPSOverlay(self.root, is_star_citizen_foreground, self.colors)
 
     @staticmethod
     def _load_user_settings():
@@ -1140,6 +1142,8 @@ class Companion:
                 ))
             return tuple(result)
 
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.update_roster(members, self.flight_group_enabled)
         signature = (self.flight_group_enabled, visual_signature(members))
         if signature == self._flight_member_visual_signature:
             return
@@ -1477,6 +1481,8 @@ class Companion:
             return
 
         locomotion, vitals, breathable, ship, instruments, hull, shield = state
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.set_context(locomotion in (1, 2, "1", "2"))
         self._render_player_status(locomotion, vitals, breathable)
         self.ship_status.set(f"Ship: {ship or '—'}")
         if instruments:
@@ -1568,6 +1574,8 @@ class Companion:
 
     def _clear_local_game_telemetry(self):
         """Clear cached game values locally without disconnecting the Flight link."""
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.set_context(False)
         self.ship_status.set("Ship: —")
         self.instruments_status.set("Speed — | Altitude — | Vertical —")
         if hasattr(self, "vital_values"):
