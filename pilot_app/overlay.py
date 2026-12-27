@@ -420,12 +420,12 @@ class FPSOverlay:
             tk.Label(self.squad_frame, text=label, bg=self.PANEL, fg=self.MUTED,
                      font=("Consolas", 8), anchor="w").pack(fill="x", padx=2, pady=2)
             return
-        for member in self.members:
+        for index, member in enumerate(self.members):
             name = str(member.get("pilot") or "UNKNOWN")
             state = self._condition(member)
             metrics = self._member_metrics(member)
             puck = tk.Frame(self.squad_frame, bg=self.PANEL, padx=5, pady=3)
-            puck.pack(side="left", anchor="n", padx=3, pady=3)
+            puck.grid(row=index // 3, column=index % 3, sticky="n", padx=3, pady=3)
             canvas = tk.Canvas(puck, width=76, height=76, bg=self.PANEL, highlightthickness=0, bd=0)
             canvas.pack()
             fills = {"ACTIVE":"#172b30", "DOWNED":"#681f2b", "DEAD":"#151719", "NOT IN GAME":"#292929"}
