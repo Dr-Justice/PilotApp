@@ -161,7 +161,10 @@ class FPSOverlay:
         self.window.geometry(f"{width}x{height}+24+24")
 
     def _sync_visibility(self):
-        should_show = self.enabled and self.in_game and not self.seated
+        # Temporary render diagnostic: force the HUD window visible so its
+        # native rendering can be tested independently of telemetry, seat
+        # state, and foreground-process detection.
+        should_show = True
         if should_show and not self._visible:
             self.window.deiconify()
             self._visible = True
