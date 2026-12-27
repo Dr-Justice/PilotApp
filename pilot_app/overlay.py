@@ -24,6 +24,7 @@ class FPSOverlay:
         self.root = root
         self.foreground_check = foreground_check
         self.members = []
+        self._squad_signature = None
         self.enabled = False
         self.in_game = False
         self.seated = False
@@ -83,7 +84,15 @@ class FPSOverlay:
         self._sync_visibility()
 
     def set_squad(self, members):
-        self.members = list(members or [])
+        incoming = list(members or [])
+        signature = tuple(
+            (str(item.get("pilot") or "UNKNOWN"), self._condition(item))
+            for item in incoming
+        )
+        if signature == self._squad_signature:
+            return
+        self.members = incoming
+        self._squad_signature = signature
         self._render_squad()
 
     def set_waypoint(self, name=None, detail=None):
