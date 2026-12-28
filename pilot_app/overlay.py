@@ -217,9 +217,39 @@ class FPSOverlay:
         window.geometry(geometry)
         window.configure(bg=self.KEY_COLOR)
         window.attributes("-topmost", True)
-        window.wm_attributes("-transparentcolor", self.KEY_COLOR)
-        window.attributes("-alpha", 0.40)
+        # Tk attribute calls can overwrite each other on Windows. Apply both
+        # layered-window flags together so the key colour stays transparent
+        # while the drawn panel pixels retain 40 percent opacity.
+        if os.name == "nt":
+            self._set_layered_alpha_and_colorkey(window, 0.40)
+        else:
+            try:
+                window.attributes("-alpha", 0.40)
+                window.wm_attributes("-transparentcolor", self.KEY_COLOR)
+            except tk.TclError:
+                logger.exception("Could not configure translucent HUD surface")
         return window
+
+    def _set_layered_alpha_and_colorkey(self, window, opacity):
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        hwnd = window.winfo_id()
+        get_style = user32.GetWindowLongW
+        get_style.argtypes = (ctypes.c_void_p, ctypes.c_int)
+        get_style.restype = ctypes.c_long
+        set_style = user32.SetWindowLongW
+        set_style.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_long)
+        set_style.restype = ctypes.c_long
+        style = get_style(hwnd, -20)  # GWL_EXSTYLE
+        set_style(hwnd, -20, style | 0x00080000)  # WS_EX_LAYERED
+        key = self.KEY_COLOR.lstrip("#")
+        red, green, blue = (int(key[i:i+2], 16) for i in (0, 2, 4))
+        colorref = red | (green << 8) | (blue << 16)
+        apply = user32.SetLayeredWindowAttributes
+        apply.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_ubyte, ctypes.c_uint)
+        apply.restype = ctypes.c_int
+        flags = 0x00000001 | 0x00000002  # LWA_COLORKEY | LWA_ALPHA
+        if not apply(hwnd, colorref, round(255 * opacity), flags):
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def _make_translucent_surface(self, parent, radius=10):
         import math
