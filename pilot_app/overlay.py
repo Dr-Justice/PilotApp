@@ -284,6 +284,9 @@ class FPSOverlay:
     def _panel_window(self, key):
         return self.waypoint_window if key == "waypoint" else self.squad_window
 
+    def _surface_window(self, key):
+        return self.waypoint_surface_window if key == "waypoint" else self.squad_surface_window
+
     def _start_drag(self, event, key):
         window = self._panel_window(key)
         self._drag[key] = (event.x_root - window.winfo_x(),
@@ -295,6 +298,7 @@ class FPSOverlay:
         dx, dy = self._drag[key]
         window = self._panel_window(key)
         window.geometry(f"+{event.x_root - dx}+{event.y_root - dy}")
+        self._surface_window(key).geometry(window.winfo_geometry())
 
     def _stop_drag(self, _event):
         self._drag.clear()
@@ -315,6 +319,7 @@ class FPSOverlay:
         height = max(75, sh + event.y_root - sy)
         window = self._panel_window(key)
         window.geometry(f"{width}x{height}+{window.winfo_x()}+{window.winfo_y()}")
+        self._surface_window(key).geometry(window.winfo_geometry())
 
     def _stop_resize(self, _event):
         self._resize.clear()
@@ -326,23 +331,17 @@ class FPSOverlay:
         self._save_layout()
 
     def _apply_squad_transparency(self):
-        background = self.KEY_COLOR if self.squad_transparent else self.PANEL
-        try:
-            self.squad_window.configure(bg=background)
-            self.squad_window.wm_attributes("-transparentcolor", self.KEY_COLOR)
-        except tk.TclError:
-            if self.squad_transparent:
-                logger.exception("Squad Section colour-key transparency unavailable")
-        self.squad_panel.configure(
-            bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL),
-            highlightthickness=0
-        )
-        self.squad_title.configure(bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL))
-        self.squad_frame.configure(bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL))
+        self.squad_panel.configure(bg=self.KEY_COLOR, highlightthickness=0)
+        self.squad_title.configure(bg=self.KEY_COLOR)
+        self.squad_frame.configure(bg=self.KEY_COLOR)
+        if self.squad_transparent:
+            self.squad_surface_window.withdraw()
+        else:
+            self.squad_surface_window.deiconify()
+            self.squad_surface_window.lower(self.squad_window)
         self.squad_editbar._background_button.configure(
-            text="BG: ON" if self.squad_transparent else "BG: OFF"
+            text="BG: OFF" if self.squad_transparent else "BG: ON"
         )
-
     def _toggle_panel(self, key):
         self.panel_visible[key] = not self.panel_visible[key]
         self._apply_panel_visibility(key)
@@ -351,14 +350,16 @@ class FPSOverlay:
     def _apply_panel_visibility(self, key):
         window = self._panel_window(key)
         visible = self.panel_visible[key]
-        if self.edit_mode:
+        surface = self._surface_window(key)
+        if self.edit_mode or visible:
             window.deiconify()
             window.attributes("-alpha", 1.0 if visible else 0.70)
-        elif visible:
-            window.deiconify()
-            window.attributes("-alpha", 1.0)
+            if key == "waypoint" or not self.squad_transparent:
+                surface.deiconify()
+                surface.lower(window)
         else:
             window.withdraw()
+            surface.withdraw()
 
         bar = self.waypoint_editbar if key == "waypoint" else self.squad_editbar
         bar._visibility_button.configure(text="HIDE" if visible else "SHOW")
@@ -430,6 +431,8 @@ class FPSOverlay:
                 editbar.pack_forget()
                 grip.place_forget()
             self._apply_panel_visibility(key)
+            self._surface_window(key).attributes("-topmost", True)
+            self._surface_window(key).lower(self._panel_window(key))
             self._panel_window(key).attributes("-topmost", True)
             self._panel_window(key).lift()
 
@@ -587,6 +590,7 @@ class FPSOverlay:
                 pass
             self._poll_id = None
         for window in (
+            self.waypoint_surface_window, self.squad_surface_window,
             self.waypoint_window, self.squad_window, self.overlay_window
         ):
             if window.winfo_exists():
