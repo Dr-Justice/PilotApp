@@ -76,10 +76,11 @@ class FPSOverlay:
         self.waypoint_editbar = self._make_editbar(
             self.waypoint_panel, "waypoint", "WAYPOINT"
         )
-        tk.Label(
+        self.waypoint_heading = tk.Label(
             self.waypoint_panel, text="ACTIVE WAYPOINT", bg=self.KEY_COLOR,
             fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
-        ).pack(fill="x", padx=12, pady=(9, 1))
+        )
+        self.waypoint_heading.pack(fill="x", padx=12, pady=(9, 1))
         self.waypoint_name = tk.Label(
             self.waypoint_panel, text="NO ACTIVE WAYPOINT", bg=self.KEY_COLOR,
             fg=self.TEXT, font=("Bahnschrift", 12, "bold"), anchor="w"
@@ -419,10 +420,12 @@ class FPSOverlay:
             grip = self.waypoint_resize if key == "waypoint" else self.squad_resize
             if self.edit_mode:
                 if not editbar.winfo_manager():
-                    editbar.pack(fill="x", before=(
-                        self.waypoint_panel.winfo_children()[1]
-                        if key == "waypoint" else self.squad_panel.winfo_children()[1]
-                    ))
+                    # Use stable content widgets as insertion anchors. The
+                    # waypoint surface canvas changed the child index order;
+                    # relying on child [1] attempted to pack the editbar
+                    # before itself and aborted the rest of edit-mode setup.
+                    anchor = self.waypoint_heading if key == "waypoint" else self.squad_title
+                    editbar.pack(fill="x", before=anchor)
                 grip.place(relx=1.0, rely=1.0, anchor="se", x=-3, y=-2)
             else:
                 editbar.pack_forget()
