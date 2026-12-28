@@ -415,7 +415,7 @@ class FPSOverlay:
         if not self.members:
             label = "NO FLIGHT TELEMETRY" if self.mode == "PILOT" else "NO SQUAD TELEMETRY"
             tk.Label(self.squad_frame, text=label, bg=self.KEY_COLOR, fg=self.MUTED,
-                     font=("Consolas", 8), anchor="w").pack(fill="x", padx=2, pady=2)
+                     font=("Consolas", 12, "bold"), anchor="w").pack(fill="x", padx=2, pady=2)
             return
         for index, member in enumerate(self.members):
             name = str(member.get("pilot") or "UNKNOWN")
