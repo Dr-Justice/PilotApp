@@ -76,12 +76,12 @@ class FPSOverlay:
         )
         self.waypoint_name = tk.Label(
             self.waypoint_panel, text="NO ACTIVE WAYPOINT", bg=self.KEY_COLOR,
-            fg=self.TEXT, font=("Bahnschrift", 12, "bold"), anchor="w"
+            fg=self.TEXT, font=("Bahnschrift", 24, "bold"), anchor="w"
         )
         self.waypoint_name.pack(fill="x", padx=12, pady=(0, 7))
         self.nav_note = tk.Label(
             self.waypoint_panel, text="NAVIGATION DATA UNAVAILABLE",
-            bg=self.KEY_COLOR, fg=self.MUTED, font=("Consolas", 7), anchor="w"
+            bg=self.KEY_COLOR, fg=self.MUTED, font=("Consolas", 14), anchor="w"
         )
         self.nav_note.pack(fill="x", padx=12, pady=(0, 8))
         self.waypoint_resize = self._make_resize_grip(
