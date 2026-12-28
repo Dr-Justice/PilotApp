@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import json
 import os
 import sys
@@ -39,7 +38,7 @@ class FPSOverlay:
         self._drag = {}
         self._resize = {}
         self.panel_visible = {"waypoint": True, "squad": True}
-        self.squad_transparent = False
+        self.squad_transparent = True
         self._layout_path = self._get_layout_path()
         self._saved_layout = self._load_layout()
 
@@ -67,12 +66,6 @@ class FPSOverlay:
         self.squad_window = self._create_panel_window(
             "squad", self._saved_geometry("squad", "330x150+24+145")
         )
-
-        self.waypoint_surface_window = self._create_surface_window(self.waypoint_window.winfo_geometry())
-        self.squad_surface_window = self._create_surface_window(self.squad_window.winfo_geometry())
-        self.waypoint_surface = self._make_translucent_surface(self.waypoint_surface_window)
-        self.squad_surface = self._make_translucent_surface(self.squad_surface_window)
-        self._surface_bitmaps = {}
 
         self.waypoint_panel = tk.Frame(
             self.waypoint_window, bg=self.KEY_COLOR,
@@ -121,7 +114,7 @@ class FPSOverlay:
         self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
         self.squad_editbar.pack_forget()
         self.squad_resize.place_forget()
-        self._apply_squad_transparency()
+        # Panel and member backgrounds remain colour-key transparent.
 
         self._render_squad()
         self.overlay_window.deiconify()
@@ -201,7 +194,7 @@ class FPSOverlay:
         window.overrideredirect(True)
         window.geometry(geometry)
         window.minsize(190, 75)
-        window.configure(bg=self.PANEL)
+        window.configure(bg=self.KEY_COLOR)
         try:
             # Child surfaces use KEY_COLOR as their transparent canvas base;
             # the rounded stippled fills and foreground widgets remain visible.
@@ -212,150 +205,6 @@ class FPSOverlay:
         window.resizable(False, False)
         return window
 
-    def _create_surface_window(self, geometry):
-        window = tk.Toplevel(self.overlay_window)
-        window.withdraw()
-        window.overrideredirect(True)
-        window.geometry(geometry)
-        window.configure(bg=self.KEY_COLOR)
-        window.attributes("-topmost", True)
-        if os.name != "nt":
-            try:
-                window.attributes("-alpha", 0.40)
-                window.wm_attributes("-transparentcolor", self.KEY_COLOR)
-            except tk.TclError:
-                logger.exception("Could not configure translucent HUD surface")
-        return window
-
-    def _set_layered_alpha_and_colorkey(self, window, opacity):
-        """Paint a per-pixel-alpha rounded surface using UpdateLayeredWindow."""
-        if os.name != "nt":
-            return
-        window.update_idletasks()
-        hwnd = int(window.wm_frame(), 0)
-        width = max(1, window.winfo_width())
-        height = max(1, window.winfo_height())
-        class BITMAPINFOHEADER(ctypes.Structure):
-            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
-                        ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
-                        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
-                        ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
-                        ("biClrImportant", wintypes.DWORD)]
-        class BITMAPINFO(ctypes.Structure):
-            _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 1)]
-        class POINT(ctypes.Structure):
-            _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
-        class SIZE(ctypes.Structure):
-            _fields_ = [("cx", wintypes.LONG), ("cy", wintypes.LONG)]
-        class BLENDFUNCTION(ctypes.Structure):
-            _fields_ = [("BlendOp", wintypes.BYTE), ("BlendFlags", wintypes.BYTE),
-                        ("SourceConstantAlpha", wintypes.BYTE), ("AlphaFormat", wintypes.BYTE)]
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-        get_style = user32.GetWindowLongW
-        get_style.argtypes = (wintypes.HWND, ctypes.c_int)
-        get_style.restype = wintypes.LONG
-        set_style = user32.SetWindowLongW
-        set_style.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.LONG)
-        set_style.restype = wintypes.LONG
-        set_style(hwnd, -20, get_style(hwnd, -20) | 0x00080000)
-        info = BITMAPINFO()
-        info.bmiHeader = BITMAPINFOHEADER(
-            ctypes.sizeof(BITMAPINFOHEADER), width, -height, 1, 32, 0,
-            width * height * 4, 0, 0, 0, 0
-        )
-        user32.GetDC.argtypes = (wintypes.HWND,)
-        user32.GetDC.restype = wintypes.HDC
-        user32.ReleaseDC.argtypes = (wintypes.HWND, wintypes.HDC)
-        user32.ReleaseDC.restype = ctypes.c_int
-        gdi32.CreateCompatibleDC.argtypes = (wintypes.HDC,)
-        gdi32.CreateCompatibleDC.restype = wintypes.HDC
-        gdi32.CreateDIBSection.argtypes = (
-            wintypes.HDC, ctypes.POINTER(BITMAPINFO), wintypes.UINT,
-            ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD
-        )
-        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
-        gdi32.SelectObject.argtypes = (wintypes.HDC, wintypes.HGDIOBJ)
-        gdi32.SelectObject.restype = wintypes.HGDIOBJ
-        gdi32.DeleteObject.argtypes = (wintypes.HGDIOBJ,)
-        gdi32.DeleteObject.restype = wintypes.BOOL
-        gdi32.DeleteDC.argtypes = (wintypes.HDC,)
-        gdi32.DeleteDC.restype = wintypes.BOOL
-        screen_dc = user32.GetDC(None)
-        memory_dc = gdi32.CreateCompatibleDC(screen_dc)
-        bits = ctypes.c_void_p()
-        bitmap = gdi32.CreateDIBSection(
-            memory_dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0
-        )
-        if not bitmap or not bits.value:
-            gdi32.DeleteDC(memory_dc)
-            user32.ReleaseDC(None, screen_dc)
-            raise ctypes.WinError(ctypes.get_last_error())
-        previous = gdi32.SelectObject(memory_dc, bitmap)
-        pixels = (ctypes.c_ubyte * (width * height * 4)).from_address(bits.value)
-        alpha = round(255 * opacity)
-        panel = tuple(round(channel * alpha / 255) for channel in (23, 23, 23))
-        border_alpha = alpha
-        border = tuple(round(channel * border_alpha / 255) for channel in (85, 85, 85))
-        radius = min(10, width // 2, height // 2)
-        border_width = 1.0
-        for y in range(height):
-            for x in range(width):
-                nearest_x = min(max(x + 0.5, radius), width - radius)
-                nearest_y = min(max(y + 0.5, radius), height - radius)
-                distance = ((x + 0.5 - nearest_x) ** 2 + (y + 0.5 - nearest_y) ** 2) ** 0.5
-                edge_distance = radius - distance
-                if edge_distance < -0.5:
-                    continue
-                is_border = (x < 1 or y < 1 or x >= width - 1 or y >= height - 1
-                             or edge_distance < border_width)
-                color = border if is_border else panel
-                a = border_alpha if is_border else alpha
-                i = (y * width + x) * 4
-                pixels[i] = color[2]
-                pixels[i + 1] = color[1]
-                pixels[i + 2] = color[0]
-                pixels[i + 3] = a
-        destination = POINT(window.winfo_rootx(), window.winfo_rooty())
-        source = POINT(0, 0)
-        size = SIZE(width, height)
-        blend = BLENDFUNCTION(0, 0, 255, 1)
-        update = user32.UpdateLayeredWindow
-        update.argtypes = (wintypes.HWND, wintypes.HDC, ctypes.POINTER(POINT),
-                           ctypes.POINTER(SIZE), wintypes.HDC, ctypes.POINTER(POINT),
-                           wintypes.COLORREF, ctypes.POINTER(BLENDFUNCTION), wintypes.DWORD)
-        update.restype = wintypes.BOOL
-        ok = update(hwnd, screen_dc, ctypes.byref(destination), ctypes.byref(size),
-                    memory_dc, ctypes.byref(source), 0, ctypes.byref(blend), 0x00000002)
-        gdi32.SelectObject(memory_dc, previous)
-        gdi32.DeleteObject(bitmap)
-        gdi32.DeleteDC(memory_dc)
-        user32.ReleaseDC(None, screen_dc)
-        if not ok:
-            raise ctypes.WinError(ctypes.get_last_error())
-        logger.debug("Painted per-pixel-alpha HUD surface hwnd=%s size=%sx%s", hwnd, width, height)
-
-    def _make_translucent_surface(self, parent, radius=10):
-        if os.name == "nt":
-            return None
-        import math
-        canvas = tk.Canvas(parent, bg=self.KEY_COLOR, highlightthickness=0, bd=0)
-        canvas.pack(fill="both", expand=True)
-        def redraw(_event=None):
-            canvas.delete("surface")
-            width = max(1, canvas.winfo_width())
-            height = max(1, canvas.winfo_height())
-            r = max(1, min(radius, width // 2, height // 2))
-            points = []
-            for cx, cy, angle0 in ((r,r,180),(width-r,r,270),(width-r,height-r,0),(r,height-r,90)):
-                for step in range(13):
-                    angle = math.radians(angle0 + step * 90 / 12)
-                    points.extend((cx + r * math.cos(angle), cy + r * math.sin(angle)))
-            canvas.create_polygon(points, fill=self.PANEL, outline=self.BORDER, width=1, tags=("surface",))
-        canvas.bind("<Configure>", redraw)
-        redraw()
-        return canvas
     def _make_editbar(self, parent, key, label):
         bar = tk.Frame(parent, bg="#252525", height=25)
         bar.pack(fill="x")
@@ -376,20 +225,11 @@ class FPSOverlay:
         )
         toggle.pack(side="right", padx=(2, 6), pady=3)
         bar._visibility_button = toggle
-        if key == "squad":
-            background = tk.Button(
-                bar, text="BG: OFF", command=self._toggle_squad_transparency,
-                bg="#353535", fg=self.TEXT, activebackground="#454545",
-                activeforeground=self.TEXT, relief="flat", bd=0,
-                font=("Consolas", 7, "bold"), padx=7, pady=1
-            )
-            background.pack(side="right", padx=(2, 2), pady=3)
-            bar._background_button = background
         return bar
 
     def _make_resize_grip(self, parent, key):
         grip = tk.Label(
-            parent, text="◢", bg=self.PANEL, fg=self.ACCENT,
+            parent, text="◢", bg=self.KEY_COLOR, fg=self.ACCENT,
             font=("Segoe UI Symbol", 12), cursor="size_nw_se"
         )
         grip.place(relx=1.0, rely=1.0, anchor="se", x=-3, y=-2)
@@ -400,9 +240,6 @@ class FPSOverlay:
 
     def _panel_window(self, key):
         return self.waypoint_window if key == "waypoint" else self.squad_window
-
-    def _surface_window(self, key):
-        return self.waypoint_surface_window if key == "waypoint" else self.squad_surface_window
 
     def _start_drag(self, event, key):
         window = self._panel_window(key)
@@ -415,13 +252,6 @@ class FPSOverlay:
         dx, dy = self._drag[key]
         window = self._panel_window(key)
         window.geometry(f"+{event.x_root - dx}+{event.y_root - dy}")
-        surface = self._surface_window(key)
-        surface.geometry(window.winfo_geometry())
-        if os.name == "nt" and surface.state() != "withdrawn":
-            try:
-                self._set_layered_alpha_and_colorkey(surface, 0.40)
-            except Exception:
-                logger.exception("Could not repaint %s surface while moving", key)
 
     def _stop_drag(self, _event):
         self._drag.clear()
@@ -442,41 +272,11 @@ class FPSOverlay:
         height = max(75, sh + event.y_root - sy)
         window = self._panel_window(key)
         window.geometry(f"{width}x{height}+{window.winfo_x()}+{window.winfo_y()}")
-        surface = self._surface_window(key)
-        surface.geometry(window.winfo_geometry())
-        if os.name == "nt" and surface.state() != "withdrawn":
-            try:
-                self._set_layered_alpha_and_colorkey(surface, 0.40)
-            except Exception:
-                logger.exception("Could not repaint %s surface while moving", key)
 
     def _stop_resize(self, _event):
         self._resize.clear()
         self._save_layout()
 
-    def _toggle_squad_transparency(self):
-        self.squad_transparent = not self.squad_transparent
-        self._apply_squad_transparency()
-        self._save_layout()
-
-    def _apply_squad_transparency(self):
-        self.squad_panel.configure(bg=self.KEY_COLOR, highlightthickness=0)
-        self.squad_title.configure(bg=self.KEY_COLOR)
-        self.squad_frame.configure(bg=self.KEY_COLOR)
-        if self.squad_transparent:
-            self.squad_surface_window.withdraw()
-        else:
-            self.squad_surface_window.deiconify()
-            self.squad_surface_window.update_idletasks()
-            if os.name == "nt":
-                try:
-                    self._set_layered_alpha_and_colorkey(self.squad_surface_window, 0.40)
-                except Exception:
-                    logger.exception("Could not paint Squad Section surface")
-            self.squad_surface_window.lower(self.squad_window)
-        self.squad_editbar._background_button.configure(
-            text="BG: OFF" if self.squad_transparent else "BG: ON"
-        )
     def _toggle_panel(self, key):
         self.panel_visible[key] = not self.panel_visible[key]
         self._apply_panel_visibility(key)
@@ -485,22 +285,11 @@ class FPSOverlay:
     def _apply_panel_visibility(self, key):
         window = self._panel_window(key)
         visible = self.panel_visible[key]
-        surface = self._surface_window(key)
         if self.edit_mode or visible:
             window.deiconify()
             window.attributes("-alpha", 1.0 if visible else 0.70)
-            if key == "waypoint" or not self.squad_transparent:
-                surface.deiconify()
-                surface.update_idletasks()
-                if os.name == "nt":
-                    try:
-                        self._set_layered_alpha_and_colorkey(surface, 0.40)
-                    except Exception:
-                        logger.exception("Could not paint %s surface", key)
-                surface.lower(window)
         else:
             window.withdraw()
-            surface.withdraw()
 
         bar = self.waypoint_editbar if key == "waypoint" else self.squad_editbar
         bar._visibility_button.configure(text="HIDE" if visible else "SHOW")
@@ -562,7 +351,6 @@ class FPSOverlay:
             if self.edit_mode:
                 if not editbar.winfo_manager():
                     # Use stable content widgets as insertion anchors. The
-                    # waypoint surface canvas changed the child index order;
                     # relying on child [1] attempted to pack the editbar
                     # before itself and aborted the rest of edit-mode setup.
                     anchor = self.waypoint_heading if key == "waypoint" else self.squad_title
@@ -572,8 +360,6 @@ class FPSOverlay:
                 editbar.pack_forget()
                 grip.place_forget()
             self._apply_panel_visibility(key)
-            self._surface_window(key).attributes("-topmost", True)
-            self._surface_window(key).lower(self._panel_window(key))
             self._panel_window(key).attributes("-topmost", True)
             self._panel_window(key).lift()
 
@@ -731,7 +517,6 @@ class FPSOverlay:
                 pass
             self._poll_id = None
         for window in (
-            self.waypoint_surface_window, self.squad_surface_window,
             self.waypoint_window, self.squad_window, self.overlay_window
         ):
             if window.winfo_exists():
