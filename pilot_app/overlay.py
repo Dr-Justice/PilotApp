@@ -217,12 +217,7 @@ class FPSOverlay:
         window.geometry(geometry)
         window.configure(bg=self.KEY_COLOR)
         window.attributes("-topmost", True)
-        # Tk attribute calls can overwrite each other on Windows. Apply both
-        # layered-window flags together so the key colour stays transparent
-        # while the drawn panel pixels retain 40 percent opacity.
-        if os.name == "nt":
-            self._set_layered_alpha_and_colorkey(window, 0.40)
-        else:
+        if os.name != "nt":
             try:
                 window.attributes("-alpha", 0.40)
                 window.wm_attributes("-transparentcolor", self.KEY_COLOR)
@@ -231,8 +226,12 @@ class FPSOverlay:
         return window
 
     def _set_layered_alpha_and_colorkey(self, window, opacity):
+        # winfo_id() may identify Tk's client child HWND. Layered-window
+        # attributes must be applied to the native top-level frame instead.
+        window.update_idletasks()
+        hwnd_text = window.wm_frame()
+        hwnd = int(hwnd_text, 0)
         user32 = ctypes.WinDLL("user32", use_last_error=True)
-        hwnd = window.winfo_id()
         get_style = user32.GetWindowLongW
         get_style.argtypes = (ctypes.c_void_p, ctypes.c_int)
         get_style.restype = ctypes.c_long
@@ -250,6 +249,10 @@ class FPSOverlay:
         flags = 0x00000001 | 0x00000002  # LWA_COLORKEY | LWA_ALPHA
         if not apply(hwnd, colorref, round(255 * opacity), flags):
             raise ctypes.WinError(ctypes.get_last_error())
+        logger.debug(
+            "Applied translucent HUD surface attributes: hwnd=%s alpha=%s flags=%s",
+            hwnd_text, round(255 * opacity), flags
+        )
 
     def _make_translucent_surface(self, parent, radius=10):
         import math
@@ -368,6 +371,14 @@ class FPSOverlay:
             self.squad_surface_window.withdraw()
         else:
             self.squad_surface_window.deiconify()
+            self.squad_surface_window.update_idletasks()
+            if os.name == "nt":
+                try:
+                    self._set_layered_alpha_and_colorkey(
+                        self.squad_surface_window, 0.40
+                    )
+                except Exception:
+                    logger.exception("Could not apply Squad Section surface opacity")
             self.squad_surface_window.lower(self.squad_window)
         self.squad_editbar._background_button.configure(
             text="BG: OFF" if self.squad_transparent else "BG: ON"
@@ -386,6 +397,14 @@ class FPSOverlay:
             window.attributes("-alpha", 1.0 if visible else 0.70)
             if key == "waypoint" or not self.squad_transparent:
                 surface.deiconify()
+                surface.update_idletasks()
+                if os.name == "nt":
+                    try:
+                        self._set_layered_alpha_and_colorkey(surface, 0.40)
+                    except Exception:
+                        logger.exception(
+                            "Could not apply %s surface opacity", key
+                        )
                 surface.lower(window)
         else:
             window.withdraw()
