@@ -265,6 +265,23 @@ class FPSOverlay:
             ctypes.sizeof(BITMAPINFOHEADER), width, -height, 1, 32, 0,
             width * height * 4, 0, 0, 0, 0
         )
+        user32.GetDC.argtypes = (wintypes.HWND,)
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = (wintypes.HWND, wintypes.HDC)
+        user32.ReleaseDC.restype = ctypes.c_int
+        gdi32.CreateCompatibleDC.argtypes = (wintypes.HDC,)
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateDIBSection.argtypes = (
+            wintypes.HDC, ctypes.POINTER(BITMAPINFO), wintypes.UINT,
+            ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD
+        )
+        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = (wintypes.HDC, wintypes.HGDIOBJ)
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.DeleteObject.argtypes = (wintypes.HGDIOBJ,)
+        gdi32.DeleteObject.restype = wintypes.BOOL
+        gdi32.DeleteDC.argtypes = (wintypes.HDC,)
+        gdi32.DeleteDC.restype = wintypes.BOOL
         screen_dc = user32.GetDC(None)
         memory_dc = gdi32.CreateCompatibleDC(screen_dc)
         bits = ctypes.c_void_p()
