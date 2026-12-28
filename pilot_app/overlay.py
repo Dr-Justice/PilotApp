@@ -38,7 +38,6 @@ class FPSOverlay:
         self._drag = {}
         self._resize = {}
         self.panel_visible = {"waypoint": True, "squad": True}
-        self.squad_transparent = True
         self._layout_path = self._get_layout_path()
         self._saved_layout = self._load_layout()
 
@@ -58,8 +57,8 @@ class FPSOverlay:
         except tk.TclError:
             logger.exception("Fullscreen overlay colour-key transparency unavailable")
 
-        # The two content surfaces are independent borderless owned windows.
-        # They remain separate so each can be positioned and scaled freely.
+        # The two content panels are independent borderless owned windows.
+        # Their colour-key backgrounds keep all panel space transparent.
         self.waypoint_window = self._create_panel_window(
             "waypoint", self._saved_geometry("waypoint", "330x105+24+24")
         )
@@ -98,7 +97,7 @@ class FPSOverlay:
 
         self.squad_panel = tk.Frame(
             self.squad_window, bg=self.KEY_COLOR,
-            highlightthickness=1, highlightbackground=self.BORDER, bd=0
+            highlightthickness=0, bd=0
         )
         self.squad_panel.pack(fill="both", expand=True)
         self.squad_editbar = self._make_editbar(
@@ -146,9 +145,6 @@ class FPSOverlay:
                     value = visible.get(key)
                     if isinstance(value, bool):
                         self.panel_visible[key] = value
-            transparent = data.get("squad_transparent")
-            if isinstance(transparent, bool):
-                self.squad_transparent = transparent
             return data
         except FileNotFoundError:
             return {}
@@ -177,7 +173,6 @@ class FPSOverlay:
             data = {
                 "panels": panels,
                 "visible": dict(self.panel_visible),
-                "squad_transparent": self.squad_transparent,
             }
             self._layout_path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self._layout_path.with_suffix(".json.tmp")
@@ -196,8 +191,7 @@ class FPSOverlay:
         window.minsize(190, 75)
         window.configure(bg=self.KEY_COLOR)
         try:
-            # Child surfaces use KEY_COLOR as their transparent canvas base;
-            # the rounded stippled fills and foreground widgets remain visible.
+            # KEY_COLOR is transparent; only foreground widgets are visible.
             window.wm_attributes("-transparentcolor", self.KEY_COLOR)
         except tk.TclError:
             logger.exception("%s panel colour-key transparency unavailable", key)
@@ -431,7 +425,7 @@ class FPSOverlay:
             child.destroy()
         if not self.members:
             label = "NO FLIGHT TELEMETRY" if self.mode == "PILOT" else "NO SQUAD TELEMETRY"
-            tk.Label(self.squad_frame, text=label, bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL), fg=self.MUTED,
+            tk.Label(self.squad_frame, text=label, bg=self.KEY_COLOR, fg=self.MUTED,
                      font=("Consolas", 8), anchor="w").pack(fill="x", padx=2, pady=2)
             return
         for index, member in enumerate(self.members):
