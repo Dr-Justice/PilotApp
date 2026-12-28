@@ -196,6 +196,12 @@ class FPSOverlay:
         window.geometry(geometry)
         window.minsize(190, 75)
         window.configure(bg=self.PANEL)
+        try:
+            # Child surfaces use KEY_COLOR as their transparent canvas base;
+            # the rounded stippled fills and foreground widgets remain visible.
+            window.wm_attributes("-transparentcolor", self.KEY_COLOR)
+        except tk.TclError:
+            logger.exception("%s panel colour-key transparency unavailable", key)
         window.attributes("-topmost", True)
         window.resizable(False, False)
         return window
@@ -328,9 +334,7 @@ class FPSOverlay:
         background = self.KEY_COLOR if self.squad_transparent else self.PANEL
         try:
             self.squad_window.configure(bg=background)
-            self.squad_window.wm_attributes(
-                "-transparentcolor", self.KEY_COLOR if self.squad_transparent else ""
-            )
+            self.squad_window.wm_attributes("-transparentcolor", self.KEY_COLOR)
         except tk.TclError:
             if self.squad_transparent:
                 logger.exception("Squad Section colour-key transparency unavailable")
