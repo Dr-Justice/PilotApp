@@ -429,7 +429,7 @@ class FPSOverlay:
             # opaque foreground text, bars, and state indicators are drawn.
             name_color = self.DOWNED if state == "DOWNED" else (self.MUTED if state in {"DEAD", "NOT IN GAME"} else self.TEXT)
             name_label = tk.Label(puck, text=name, bg=self.KEY_COLOR, fg=name_color,
-                                  font=("Bahnschrift", 9, "bold"), anchor="center")
+                                  font=("Bahnschrift", 10, "bold"), anchor="center")
             name_label.place(x=0, y=0, width=150, height=23)
             bar_y = 29
             if self.mode == "PILOT":
