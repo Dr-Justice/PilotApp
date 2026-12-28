@@ -67,12 +67,16 @@ class FPSOverlay:
             "squad", self._saved_geometry("squad", "330x150+24+145")
         )
 
+        self.waypoint_surface_window = self._create_surface_window(self.waypoint_window.winfo_geometry())
+        self.squad_surface_window = self._create_surface_window(self.squad_window.winfo_geometry())
+        self.waypoint_surface = self._make_translucent_surface(self.waypoint_surface_window)
+        self.squad_surface = self._make_translucent_surface(self.squad_surface_window)
+
         self.waypoint_panel = tk.Frame(
             self.waypoint_window, bg=self.KEY_COLOR,
             highlightthickness=0, bd=0
         )
         self.waypoint_panel.pack(fill="both", expand=True)
-        self.waypoint_surface = self._make_translucent_surface(self.waypoint_panel)
         self.waypoint_editbar = self._make_editbar(
             self.waypoint_panel, "waypoint", "WAYPOINT"
         )
@@ -206,48 +210,35 @@ class FPSOverlay:
         window.resizable(False, False)
         return window
 
+    def _create_surface_window(self, geometry):
+        window = tk.Toplevel(self.overlay_window)
+        window.withdraw()
+        window.overrideredirect(True)
+        window.geometry(geometry)
+        window.configure(bg=self.KEY_COLOR)
+        window.attributes("-topmost", True)
+        window.wm_attributes("-transparentcolor", self.KEY_COLOR)
+        window.attributes("-alpha", 0.40)
+        return window
+
     def _make_translucent_surface(self, parent, radius=10):
-        """Draw a rounded surface with a stippled translucent fill and border."""
         import math
-
-        canvas = tk.Canvas(
-            parent, bg=self.KEY_COLOR, highlightthickness=0, bd=0,
-            takefocus=0
-        )
-        canvas.place(x=0, y=0, relwidth=1, relheight=1)
-
+        canvas = tk.Canvas(parent, bg=self.KEY_COLOR, highlightthickness=0, bd=0)
+        canvas.pack(fill="both", expand=True)
         def redraw(_event=None):
             canvas.delete("surface")
             width = max(1, canvas.winfo_width())
             height = max(1, canvas.winfo_height())
             r = max(1, min(radius, width // 2, height // 2))
             points = []
-            # Sample each quarter-circle explicitly. A single polygon keeps
-            # every fill and outline pixel inside the rounded rectangle;
-            # Tk's arc primitives were leaving a stray pixel at the origin.
-            corners = (
-                (r, r, 180),
-                (width-r, r, 270),
-                (width-r, height-r, 0),
-                (r, height-r, 90),
-            )
-            for cx, cy, start_angle in corners:
-                for step in range(9):
-                    angle = math.radians(start_angle + step * 90 / 8)
-                    points.extend((
-                        cx + r * math.cos(angle),
-                        cy + r * math.sin(angle)
-                    ))
-            canvas.create_polygon(
-                points, fill=self.PANEL, stipple="gray50",
-                outline=self.BORDER, width=1,
-                tags=("surface",)
-            )
-
+            for cx, cy, angle0 in ((r,r,180),(width-r,r,270),(width-r,height-r,0),(r,height-r,90)):
+                for step in range(13):
+                    angle = math.radians(angle0 + step * 90 / 12)
+                    points.extend((cx + r * math.cos(angle), cy + r * math.sin(angle)))
+            canvas.create_polygon(points, fill=self.PANEL, outline=self.BORDER, width=1, tags=("surface",))
         canvas.bind("<Configure>", redraw)
         redraw()
         return canvas
-
     def _make_editbar(self, parent, key, label):
         bar = tk.Frame(parent, bg="#252525", height=25)
         bar.pack(fill="x")
