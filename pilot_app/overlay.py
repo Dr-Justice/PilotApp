@@ -106,11 +106,11 @@ class FPSOverlay:
             self.squad_panel, "squad", "SQUAD STATUS"
         )
         self.squad_title = tk.Label(
-            self.squad_panel, text="SQUAD STATUS", bg=self.PANEL,
+            self.squad_panel, text="SQUAD STATUS", bg=self.KEY_COLOR,
             fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
         )
         self.squad_title.pack(fill="x", padx=12, pady=(8, 4))
-        self.squad_frame = tk.Frame(self.squad_panel, bg=self.PANEL)
+        self.squad_frame = tk.Frame(self.squad_panel, bg=self.KEY_COLOR)
         self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
         self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
         self.squad_editbar.pack_forget()
@@ -370,8 +370,8 @@ class FPSOverlay:
             bg=background,
             highlightthickness=0 if self.squad_transparent else 1
         )
-        self.squad_title.configure(bg=background)
-        self.squad_frame.configure(bg=background)
+        self.squad_title.configure(bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL))
+        self.squad_frame.configure(bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL))
         self.squad_editbar._background_button.configure(
             text="BG: ON" if self.squad_transparent else "BG: OFF"
         )
