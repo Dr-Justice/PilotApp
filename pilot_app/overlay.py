@@ -38,6 +38,7 @@ class FPSOverlay:
         self._drag = {}
         self._resize = {}
         self.panel_visible = {"waypoint": True, "squad": True}
+        self.squad_transparent = False
         self._layout_path = self._get_layout_path()
         self._saved_layout = self._load_layout()
 
@@ -102,15 +103,17 @@ class FPSOverlay:
         self.squad_editbar = self._make_editbar(
             self.squad_panel, "squad", "SQUAD STATUS"
         )
-        tk.Label(
+        self.squad_title = tk.Label(
             self.squad_panel, text="SQUAD STATUS", bg=self.PANEL,
             fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
-        ).pack(fill="x", padx=12, pady=(8, 4))
+        )
+        self.squad_title.pack(fill="x", padx=12, pady=(8, 4))
         self.squad_frame = tk.Frame(self.squad_panel, bg=self.PANEL)
         self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
         self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
         self.squad_editbar.pack_forget()
         self.squad_resize.place_forget()
+        self._apply_squad_transparency()
 
         self._render_squad()
         self.overlay_window.deiconify()
@@ -142,6 +145,9 @@ class FPSOverlay:
                     value = visible.get(key)
                     if isinstance(value, bool):
                         self.panel_visible[key] = value
+            transparent = data.get("squad_transparent")
+            if isinstance(transparent, bool):
+                self.squad_transparent = transparent
             return data
         except FileNotFoundError:
             return {}
@@ -167,7 +173,11 @@ class FPSOverlay:
                 "waypoint": {"geometry": self.waypoint_window.winfo_geometry()},
                 "squad": {"geometry": self.squad_window.winfo_geometry()},
             }
-            data = {"panels": panels, "visible": dict(self.panel_visible)}
+            data = {
+                "panels": panels,
+                "visible": dict(self.panel_visible),
+                "squad_transparent": self.squad_transparent,
+            }
             self._layout_path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self._layout_path.with_suffix(".json.tmp")
             with temporary.open("w", encoding="utf-8") as handle:
@@ -208,6 +218,15 @@ class FPSOverlay:
         )
         toggle.pack(side="right", padx=(2, 6), pady=3)
         bar._visibility_button = toggle
+        if key == "squad":
+            background = tk.Button(
+                bar, text="BG: OFF", command=self._toggle_squad_transparency,
+                bg="#353535", fg=self.TEXT, activebackground="#454545",
+                activeforeground=self.TEXT, relief="flat", bd=0,
+                font=("Consolas", 7, "bold"), padx=7, pady=1
+            )
+            background.pack(side="right", padx=(2, 2), pady=3)
+            bar._background_button = background
         return bar
 
     def _make_resize_grip(self, parent, key):
@@ -259,6 +278,31 @@ class FPSOverlay:
     def _stop_resize(self, _event):
         self._resize.clear()
         self._save_layout()
+
+    def _toggle_squad_transparency(self):
+        self.squad_transparent = not self.squad_transparent
+        self._apply_squad_transparency()
+        self._save_layout()
+
+    def _apply_squad_transparency(self):
+        background = self.KEY_COLOR if self.squad_transparent else self.PANEL
+        try:
+            self.squad_window.configure(bg=background)
+            self.squad_window.wm_attributes(
+                "-transparentcolor", self.KEY_COLOR if self.squad_transparent else ""
+            )
+        except tk.TclError:
+            if self.squad_transparent:
+                logger.exception("Squad Section colour-key transparency unavailable")
+        self.squad_panel.configure(
+            bg=background,
+            highlightthickness=0 if self.squad_transparent else 1
+        )
+        self.squad_title.configure(bg=background)
+        self.squad_frame.configure(bg=background)
+        self.squad_editbar._background_button.configure(
+            text="BG: ON" if self.squad_transparent else "BG: OFF"
+        )
 
     def _toggle_panel(self, key):
         self.panel_visible[key] = not self.panel_visible[key]
@@ -355,7 +399,7 @@ class FPSOverlay:
             self.mode = new_mode
             title = "FLIGHT MEMBERS" if self.mode == "PILOT" else "SQUAD MEMBERS"
             self.squad_editbar.winfo_children()[0].configure(text=title)
-            self.squad_panel.winfo_children()[1].configure(text=title)
+            self.squad_title.configure(text=title)
             self._squad_signature = None
             self._render_squad()
     def set_squad(self, members):
@@ -416,7 +460,7 @@ class FPSOverlay:
             child.destroy()
         if not self.members:
             label = "NO FLIGHT TELEMETRY" if self.mode == "PILOT" else "NO SQUAD TELEMETRY"
-            tk.Label(self.squad_frame, text=label, bg=self.PANEL, fg=self.MUTED,
+            tk.Label(self.squad_frame, text=label, bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL), fg=self.MUTED,
                      font=("Consolas", 8), anchor="w").pack(fill="x", padx=2, pady=2)
             return
         for index, member in enumerate(self.members):
