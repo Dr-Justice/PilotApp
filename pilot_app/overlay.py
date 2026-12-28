@@ -72,21 +72,22 @@ class FPSOverlay:
             highlightthickness=1, highlightbackground=self.BORDER, bd=0
         )
         self.waypoint_panel.pack(fill="both", expand=True)
+        self.waypoint_surface = self._make_translucent_surface(self.waypoint_panel)
         self.waypoint_editbar = self._make_editbar(
             self.waypoint_panel, "waypoint", "WAYPOINT"
         )
         tk.Label(
-            self.waypoint_panel, text="ACTIVE WAYPOINT", bg=self.PANEL,
+            self.waypoint_panel, text="ACTIVE WAYPOINT", bg=self.KEY_COLOR,
             fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
         ).pack(fill="x", padx=12, pady=(9, 1))
         self.waypoint_name = tk.Label(
-            self.waypoint_panel, text="NO ACTIVE WAYPOINT", bg=self.PANEL,
+            self.waypoint_panel, text="NO ACTIVE WAYPOINT", bg=self.KEY_COLOR,
             fg=self.TEXT, font=("Bahnschrift", 12, "bold"), anchor="w"
         )
         self.waypoint_name.pack(fill="x", padx=12, pady=(0, 7))
         self.nav_note = tk.Label(
             self.waypoint_panel, text="NAVIGATION DATA UNAVAILABLE",
-            bg=self.PANEL, fg=self.MUTED, font=("Consolas", 7), anchor="w"
+            bg=self.KEY_COLOR, fg=self.MUTED, font=("Consolas", 7), anchor="w"
         )
         self.nav_note.pack(fill="x", padx=12, pady=(0, 8))
         self.waypoint_resize = self._make_resize_grip(
@@ -197,6 +198,44 @@ class FPSOverlay:
         window.attributes("-topmost", True)
         window.resizable(False, False)
         return window
+
+    def _make_translucent_surface(self, parent, radius=10):
+        """Draw a rounded, approximately 40%-opaque panel surface.
+
+        Tk colour-key transparency is binary, so a stippled canvas fill is
+        used to blend the surface with the game beneath it while keeping
+        foreground text and telemetry at full opacity.
+        """
+        canvas = tk.Canvas(
+            parent, bg=self.KEY_COLOR, highlightthickness=0, bd=0,
+            takefocus=0
+        )
+        canvas.place(x=0, y=0, relwidth=1, relheight=1)
+
+        def redraw(_event=None):
+            canvas.delete("surface")
+            width = max(1, canvas.winfo_width())
+            height = max(1, canvas.winfo_height())
+            r = min(radius, width // 2, height // 2)
+            points = [
+                r, 0, width-r, 0, width, 0, width, r,
+                width, height-r, width, height, width-r, height,
+                r, height, 0, height, 0, height-r, 0, r, 0, 0
+            ]
+            canvas.create_polygon(
+                points, smooth=True, splinesteps=12,
+                fill=self.PANEL, stipple="gray50",
+                outline="", tags=("surface",)
+            )
+            canvas.create_polygon(
+                points, smooth=True, splinesteps=12,
+                fill="", outline=self.BORDER, width=1,
+                tags=("surface",)
+            )
+
+        canvas.bind("<Configure>", redraw)
+        redraw()
+        return canvas
 
     def _make_editbar(self, parent, key, label):
         bar = tk.Frame(parent, bg="#252525", height=25)
@@ -467,12 +506,13 @@ class FPSOverlay:
             name = str(member.get("pilot") or "UNKNOWN")
             state = self._condition(member)
             metrics = self._member_metrics(member)
-            puck = tk.Frame(self.squad_frame, bg=self.PANEL, bd=0, highlightthickness=0)
+            puck = tk.Frame(self.squad_frame, bg=self.KEY_COLOR, bd=0, highlightthickness=0)
             puck.grid(row=index // 3, column=index % 3, sticky="n", padx=7, pady=7)
             puck.configure(width=150, height=48)
             puck.grid_propagate(False)
+            self._make_translucent_surface(puck, radius=10)
             name_color = self.DOWNED if state == "DOWNED" else (self.MUTED if state in {"DEAD", "NOT IN GAME"} else self.TEXT)
-            name_label = tk.Label(puck, text=name, bg=self.PANEL, fg=name_color,
+            name_label = tk.Label(puck, text=name, bg=self.KEY_COLOR, fg=name_color,
                                   font=("Bahnschrift", 9, "bold"), anchor="center")
             name_label.place(x=0, y=0, width=150, height=23)
             bar_y = 29
@@ -486,10 +526,10 @@ class FPSOverlay:
                 if state == "DOWNED":
                     self._draw_ekg(puck, state)
                 elif state == "DEAD":
-                    tk.Label(puck, text="☠", bg=self.PANEL, fg="#c0c4c6",
+                    tk.Label(puck, text="☠", bg=self.KEY_COLOR, fg="#c0c4c6",
                              font=("Segoe UI Symbol", 13, "bold")).place(x=125, y=0, width=25, height=23)
                 elif state == "NOT IN GAME":
-                    tk.Label(puck, text="OFFLINE", bg=self.PANEL, fg=self.MUTED,
+                    tk.Label(puck, text="OFFLINE", bg=self.KEY_COLOR, fg=self.MUTED,
                              font=("Consolas", 7, "bold")).place(x=100, y=0, width=50, height=23)
             if self.mode == "PILOT" and state == "DEAD":
                 tk.Label(puck, text="☠", bg=self.PANEL, fg="#c0c4c6",
@@ -497,7 +537,7 @@ class FPSOverlay:
 
     def _draw_health_bar(self, parent, x, y, value, color, state):
         width, height = 150, 6
-        canvas = tk.Canvas(parent, width=width, height=height, bg=self.PANEL,
+        canvas = tk.Canvas(parent, width=width, height=height, bg=self.KEY_COLOR,
                            highlightthickness=0, bd=0)
         canvas.place(x=x, y=y, width=width, height=height)
         if state == "DEAD":
@@ -508,7 +548,7 @@ class FPSOverlay:
                                     fill=(self.DOWNED if state == "DOWNED" else color), outline="")
 
     def _draw_ekg(self, parent, state):
-        canvas = tk.Canvas(parent, width=150, height=17, bg=self.PANEL,
+        canvas = tk.Canvas(parent, width=150, height=17, bg=self.KEY_COLOR,
                            highlightthickness=0, bd=0)
         canvas.place(x=0, y=27, width=150, height=17)
         canvas.create_line(0,9,30,9,38,2,45,15,54,5,62,9,150,9,
