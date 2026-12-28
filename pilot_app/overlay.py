@@ -74,11 +74,6 @@ class FPSOverlay:
         self.waypoint_editbar = self._make_editbar(
             self.waypoint_panel, "waypoint", "WAYPOINT"
         )
-        self.waypoint_heading = tk.Label(
-            self.waypoint_panel, text="ACTIVE WAYPOINT", bg=self.KEY_COLOR,
-            fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
-        )
-        self.waypoint_heading.pack(fill="x", padx=12, pady=(9, 1))
         self.waypoint_name = tk.Label(
             self.waypoint_panel, text="NO ACTIVE WAYPOINT", bg=self.KEY_COLOR,
             fg=self.TEXT, font=("Bahnschrift", 12, "bold"), anchor="w"
@@ -103,11 +98,6 @@ class FPSOverlay:
         self.squad_editbar = self._make_editbar(
             self.squad_panel, "squad", "SQUAD STATUS"
         )
-        self.squad_title = tk.Label(
-            self.squad_panel, text="SQUAD STATUS", bg=self.KEY_COLOR,
-            fg=self.ACCENT, font=("Consolas", 8, "bold"), anchor="w"
-        )
-        self.squad_title.pack(fill="x", padx=12, pady=(8, 4))
         self.squad_frame = tk.Frame(self.squad_panel, bg=self.KEY_COLOR)
         self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
         self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
@@ -347,7 +337,7 @@ class FPSOverlay:
                     # Use stable content widgets as insertion anchors. The
                     # relying on child [1] attempted to pack the editbar
                     # before itself and aborted the rest of edit-mode setup.
-                    anchor = self.waypoint_heading if key == "waypoint" else self.squad_title
+                    anchor = self.waypoint_name if key == "waypoint" else self.squad_frame
                     editbar.pack(fill="x", before=anchor)
                 grip.place(relx=1.0, rely=1.0, anchor="se", x=-3, y=-2)
             else:
@@ -364,7 +354,6 @@ class FPSOverlay:
             self.mode = new_mode
             title = "FLIGHT MEMBERS" if self.mode == "PILOT" else "SQUAD MEMBERS"
             self.squad_editbar.winfo_children()[0].configure(text=title)
-            self.squad_title.configure(text=title)
             self._squad_signature = None
             self._render_squad()
     def set_squad(self, members):
