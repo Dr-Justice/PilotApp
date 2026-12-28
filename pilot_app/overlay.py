@@ -423,33 +423,52 @@ class FPSOverlay:
             name = str(member.get("pilot") or "UNKNOWN")
             state = self._condition(member)
             metrics = self._member_metrics(member)
-            puck = tk.Frame(self.squad_frame, bg=self.PANEL, padx=5, pady=3)
-            puck.grid(row=index // 3, column=index % 3, sticky="n", padx=3, pady=3)
-            canvas = tk.Canvas(puck, width=76, height=76, bg=self.PANEL, highlightthickness=0, bd=0)
-            canvas.pack()
-            fills = {"ACTIVE":"#172b30", "DOWNED":"#681f2b", "DEAD":"#151719", "NOT IN GAME":"#292929"}
-            edges = {"ACTIVE":"#b7a900", "DOWNED":self.DOWNED, "DEAD":"#555b60", "NOT IN GAME":"#555555"}
-            canvas.create_oval(5, 5, 71, 71, fill=fills[state], outline=edges[state], width=2)
-            if state == "DOWNED":
-                canvas.create_line(12,39,22,39,28,25,35,52,43,32,49,39,64,39, fill=self.DOWNED, width=3, tags=("ekg",), smooth=True)
-            elif state == "DEAD":
-                canvas.create_text(38,38,text="☠",fill="#c0c4c6",font=("Segoe UI Symbol",31,"bold"))
-            elif state == "NOT IN GAME":
-                canvas.create_text(38,38,text="—",fill="#777777",font=("Consolas",30,"bold"))
-            tk.Label(puck, text=name, bg=self.PANEL, fg=self.TEXT, font=("Bahnschrift",8,"bold"), anchor="center").pack(fill="x",pady=(2,1))
+            puck = tk.Frame(self.squad_frame, bg=self.PANEL, bd=0, highlightthickness=0)
+            puck.grid(row=index // 3, column=index % 3, sticky="n", padx=7, pady=7)
+            puck.configure(width=150, height=48)
+            puck.grid_propagate(False)
+            name_color = self.DOWNED if state == "DOWNED" else (self.MUTED if state in {"DEAD", "NOT IN GAME"} else self.TEXT)
+            name_label = tk.Label(puck, text=name, bg=self.PANEL, fg=name_color,
+                                  font=("Bahnschrift", 9, "bold"), anchor="center")
+            name_label.place(x=0, y=0, width=150, height=23)
+            bar_y = 29
             if self.mode == "PILOT":
                 hull, shield = metrics
-                detail = "HULL " + ("—" if hull is None else "{:.0f}%".format(hull))
-                detail += "  SHLD " + ("—" if shield is None else "{:.0f}%".format(shield))
-                if state == "DEAD": detail = "DEAD"
+                self._draw_health_bar(puck, 0, bar_y, hull, "#b8b8b8", state)
+                self._draw_health_bar(puck, 0, bar_y + 9, shield, "#d0b600", state)
             else:
                 health = metrics[0]
-                detail = "HEALTH " + ("—" if health is None else "{:.0f}%".format(health))
-                if state == "DOWNED": detail = "DOWNED"
-                elif state == "DEAD": detail = "DEAD"
-                elif state == "NOT IN GAME": detail = "NOT CONNECTED"
-            fg = self.DOWNED if state == "DOWNED" else (self.MUTED if state in {"DEAD", "NOT IN GAME"} else self.ACCENT)
-            tk.Label(puck, text=detail, bg=self.PANEL, fg=fg, font=("Consolas",7,"bold"), anchor="center").pack(fill="x")
+                self._draw_health_bar(puck, 0, bar_y + 4, health, self.ACCENT, state)
+                if state == "DOWNED":
+                    self._draw_ekg(puck, state)
+                elif state == "DEAD":
+                    tk.Label(puck, text="☠", bg=self.PANEL, fg="#c0c4c6",
+                             font=("Segoe UI Symbol", 13, "bold")).place(x=125, y=0, width=25, height=23)
+                elif state == "NOT IN GAME":
+                    tk.Label(puck, text="OFFLINE", bg=self.PANEL, fg=self.MUTED,
+                             font=("Consolas", 7, "bold")).place(x=100, y=0, width=50, height=23)
+            if self.mode == "PILOT" and state == "DEAD":
+                tk.Label(puck, text="☠", bg=self.PANEL, fg="#c0c4c6",
+                         font=("Segoe UI Symbol", 13, "bold")).place(x=125, y=0, width=25, height=23)
+
+    def _draw_health_bar(self, parent, x, y, value, color, state):
+        width, height = 150, 6
+        canvas = tk.Canvas(parent, width=width, height=height, bg=self.PANEL,
+                           highlightthickness=0, bd=0)
+        canvas.place(x=x, y=y, width=width, height=height)
+        if state == "DEAD":
+            return
+        canvas.create_rectangle(0, 1, width, height - 1, fill="#3a3a3a", outline="")
+        if value is not None and state != "NOT IN GAME":
+            canvas.create_rectangle(0, 1, max(0, width * value / 100.0), height - 1,
+                                    fill=(self.DOWNED if state == "DOWNED" else color), outline="")
+
+    def _draw_ekg(self, parent, state):
+        canvas = tk.Canvas(parent, width=150, height=17, bg=self.PANEL,
+                           highlightthickness=0, bd=0)
+        canvas.place(x=0, y=27, width=150, height=17)
+        canvas.create_line(0,9,30,9,38,2,45,15,54,5,62,9,150,9,
+                           fill=self.DOWNED, width=2, tags=("ekg",), smooth=True)
     def _schedule_poll(self):
         if not self.overlay_window.winfo_exists():
             return
