@@ -208,6 +208,8 @@ class FPSOverlay:
 
     def _make_translucent_surface(self, parent, radius=10):
         """Draw a rounded surface with a stippled translucent fill and border."""
+        import math
+
         canvas = tk.Canvas(
             parent, bg=self.KEY_COLOR, highlightthickness=0, bd=0,
             takefocus=0
@@ -219,54 +221,28 @@ class FPSOverlay:
             width = max(1, canvas.winfo_width())
             height = max(1, canvas.winfo_height())
             r = max(1, min(radius, width // 2, height // 2))
-            # Build the rounded rectangle from four quarter-circle arcs and
-            # two centre rectangles. This avoids Tk's smoothed-polygon spline
-            # changing the corner shape unpredictably.
-            fill = self.PANEL
-            stipple = "gray50"
-            canvas.create_rectangle(
-                r, 0, width-r, height, fill=fill, stipple=stipple,
-                outline="", tags=("surface-fill",)
+            points = []
+            # Sample each quarter-circle explicitly. A single polygon keeps
+            # every fill and outline pixel inside the rounded rectangle;
+            # Tk's arc primitives were leaving a stray pixel at the origin.
+            corners = (
+                (r, r, 180),
+                (width-r, r, 270),
+                (width-r, height-r, 0),
+                (r, height-r, 90),
             )
-            canvas.create_rectangle(
-                0, r, width, height-r, fill=fill, stipple=stipple,
-                outline="", tags=("surface-fill",)
+            for cx, cy, start_angle in corners:
+                for step in range(9):
+                    angle = math.radians(start_angle + step * 90 / 8)
+                    points.extend((
+                        cx + r * math.cos(angle),
+                        cy + r * math.sin(angle)
+                    ))
+            canvas.create_polygon(
+                points, fill=self.PANEL, stipple="gray50",
+                outline=self.BORDER, width=1,
+                tags=("surface",)
             )
-            for x, y, start_angle in (
-                (0, 0, 90), (width-2*r, 0, 0),
-                (width-2*r, height-2*r, 270), (0, height-2*r, 180)
-            ):
-                canvas.create_arc(
-                    x, y, x+2*r, y+2*r, start=start_angle, extent=90,
-                    style="pieslice", fill=fill, stipple=stipple,
-                    outline="", tags=("surface-fill",)
-                )
-            # Border is drawn separately, with the same 10 px corner radius.
-            canvas.create_arc(
-                0, 0, 2*r, 2*r, start=90, extent=90,
-                style="arc", outline=self.BORDER, width=1, tags=("surface-border",)
-            )
-            canvas.create_arc(
-                width-2*r-1, 0, width-1, 2*r, start=0, extent=90,
-                style="arc", outline=self.BORDER, width=1, tags=("surface-border",)
-            )
-            canvas.create_arc(
-                width-2*r-1, height-2*r-1, width-1, height-1,
-                start=270, extent=90, style="arc", outline=self.BORDER,
-                width=1, tags=("surface-border",)
-            )
-            canvas.create_arc(
-                0, height-2*r-1, 2*r, height-1, start=180, extent=90,
-                style="arc", outline=self.BORDER, width=1, tags=("surface-border",)
-            )
-            canvas.create_line(r, 0, width-r, 0, fill=self.BORDER, width=1,
-                               tags=("surface-border",))
-            canvas.create_line(r, height-1, width-r, height-1, fill=self.BORDER,
-                               width=1, tags=("surface-border",))
-            canvas.create_line(0, r, 0, height-r, fill=self.BORDER, width=1,
-                               tags=("surface-border",))
-            canvas.create_line(width-1, r, width-1, height-r, fill=self.BORDER,
-                               width=1, tags=("surface-border",))
 
         canvas.bind("<Configure>", redraw)
         redraw()
