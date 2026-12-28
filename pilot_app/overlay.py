@@ -521,7 +521,8 @@ class FPSOverlay:
             puck.grid(row=index // 3, column=index % 3, sticky="n", padx=7, pady=7)
             puck.configure(width=150, height=48)
             puck.grid_propagate(False)
-            self._make_translucent_surface(puck, radius=10)
+            # Member pucks are transparent HUD content, not cards: only
+            # opaque foreground text, bars, and state indicators are drawn.
             name_color = self.DOWNED if state == "DOWNED" else (self.MUTED if state in {"DEAD", "NOT IN GAME"} else self.TEXT)
             name_label = tk.Label(puck, text=name, bg=self.KEY_COLOR, fg=name_color,
                                   font=("Bahnschrift", 9, "bold"), anchor="center")
