@@ -68,8 +68,8 @@ class FPSOverlay:
         )
 
         self.waypoint_panel = tk.Frame(
-            self.waypoint_window, bg=self.PANEL,
-            highlightthickness=1, highlightbackground=self.BORDER, bd=0
+            self.waypoint_window, bg=self.KEY_COLOR,
+            highlightthickness=0, bd=0
         )
         self.waypoint_panel.pack(fill="both", expand=True)
         self.waypoint_surface = self._make_translucent_surface(self.waypoint_panel)
@@ -98,7 +98,7 @@ class FPSOverlay:
         self.waypoint_resize.place_forget()
 
         self.squad_panel = tk.Frame(
-            self.squad_window, bg=self.PANEL,
+            self.squad_window, bg=self.KEY_COLOR,
             highlightthickness=1, highlightbackground=self.BORDER, bd=0
         )
         self.squad_panel.pack(fill="both", expand=True)
@@ -367,8 +367,8 @@ class FPSOverlay:
             if self.squad_transparent:
                 logger.exception("Squad Section colour-key transparency unavailable")
         self.squad_panel.configure(
-            bg=background,
-            highlightthickness=0 if self.squad_transparent else 1
+            bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL),
+            highlightthickness=0
         )
         self.squad_title.configure(bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL))
         self.squad_frame.configure(bg=(self.KEY_COLOR if self.squad_transparent else self.PANEL))
