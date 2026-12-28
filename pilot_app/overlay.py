@@ -544,7 +544,7 @@ class FPSOverlay:
                     tk.Label(puck, text="OFFLINE", bg=self.KEY_COLOR, fg=self.MUTED,
                              font=("Consolas", 7, "bold")).place(x=100, y=0, width=50, height=23)
             if self.mode == "PILOT" and state == "DEAD":
-                tk.Label(puck, text="☠", bg=self.PANEL, fg="#c0c4c6",
+                tk.Label(puck, text="☠", bg=self.KEY_COLOR, fg="#c0c4c6",
                          font=("Segoe UI Symbol", 13, "bold")).place(x=125, y=0, width=25, height=23)
 
     def _draw_health_bar(self, parent, x, y, value, color, state):
