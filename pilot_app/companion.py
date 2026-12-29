@@ -682,6 +682,7 @@ class Companion:
         self.authenticated_subject = ""
         self.authenticated_role = ""
         self.auth_button = None
+        self.auth_in_progress = False
         self.auth_status = tk.StringVar(value="NOT SIGNED IN // FLEETTRACKER REQUIRED")
         self.interval = tk.StringVar(value="5")
         self.auto_location = tk.BooleanVar(value=True)
@@ -935,11 +936,12 @@ class Companion:
         ttk.Label(outer, textvariable=self.settings_status, style="Muted.TLabel", wraplength=500).pack(anchor="w", pady=(12, 0))
 
     def sign_in(self):
-        if self.access_token:
-            messagebox.showinfo("FleetTracker", "This Pilot App instance is already authenticated.")
+        if self.access_token or self.auth_in_progress:
             return
+        self.auth_in_progress = True
         if self.auth_button:
-            self.auth_button.configure(state="disabled", text="WAITING FOR FLEETTRACKER")
+            self.auth_button.text = "WAITING FOR FLEETTRACKER"
+            self.auth_button._draw()
         self.auth_status.set("OPENING SECURE SIGN-IN // WAITING FOR BROWSER")
         def worker():
             try:
@@ -950,16 +952,20 @@ class Companion:
                     self.authenticated_subject = str(result.get("subject") or "")
                     self.authenticated_role = str(result.get("role") or "Member")
                     self.auth_status.set("AUTHENTICATED // " + self.authenticated_role.upper())
+                    self.auth_in_progress = False
                     if self.auth_button:
-                        self.auth_button.configure(state="normal", text="FLEETTRACKER AUTHENTICATED")
+                        self.auth_button.text = "FLEETTRACKER AUTHENTICATED"
+                        self.auth_button._draw()
                     self.log("FleetTracker authentication succeeded; server-issued Pilot App session established.")
                 self.root.after(0, success)
             except Exception as exc:
                 message = str(exc)
                 def failed():
                     self.auth_status.set("SIGN-IN FAILED // RETRY")
+                    self.auth_in_progress = False
                     if self.auth_button:
-                        self.auth_button.configure(state="normal", text="SIGN IN WITH FLEETTRACKER")
+                        self.auth_button.text = "SIGN IN WITH FLEETTRACKER"
+                        self.auth_button._draw()
                     messagebox.showerror("FleetTracker sign-in failed", message, parent=self.root)
                 self.root.after(0, failed)
         threading.Thread(target=worker, daemon=True, name="FleetTrackerOIDC").start()
@@ -1432,6 +1438,12 @@ class Companion:
             self._set_health_bar(self.hull_bar, None)
 
         if close_after:
+            if self.access_token:
+                try:
+                    revoke_desktop_session(self.access_token)
+                except Exception as exc:
+                    self.log(f"Could not revoke FleetTracker session during shutdown: {exc}")
+                self.access_token = ""
             self.root.destroy()
             return
         self._show_settings()
@@ -1593,7 +1605,7 @@ class Companion:
             "callsign": self.callsign.get().strip(),
             "flight_password": self.flight_password.get().strip(),
             "endpoint": TELEMETRY_ENDPOINT,
-            "token": self.token.get().strip(),
+            "token": self.access_token,
             "interval": interval,
             "auto_location": True,
             "chat_hidden": self.chat_hidden.get(),
