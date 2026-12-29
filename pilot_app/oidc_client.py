@@ -2,7 +2,7 @@
 
 Public native client: Authorization Code + PKCE S256, loopback callback,
 no embedded client secret. The RR Operations server validates the returned
-ID token and exchanges it for a short-lived, per-installation API token.
+ID token and exchanges it for a short-lived, per-instance API token.
 """
 from __future__ import annotations
 
