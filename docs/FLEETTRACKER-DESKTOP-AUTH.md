@@ -26,7 +26,7 @@ Content type: `application/x-www-form-urlencoded`
 Request:
 - `id_token`: ID token returned by FleetTracker after the desktop PKCE exchange.
 
-The server MUST independently validate the JWT signature against FleetTracker JWKS, issuer, audience exactly equal to `raccoonops-desktop`, expiry, issued-at, and subject. It must not trust client-decoded claims. It must resolve the account by `(issuer, sub)`, require the account to be enabled, and issue a random, short-lived, per-installation RR Operations API token.
+The server MUST independently validate the JWT signature against FleetTracker JWKS, issuer, audience exactly equal to `raccoonops-desktop`, expiry, issued-at, and subject. It must not trust client-decoded claims. It must resolve the account by `(issuer, sub)`, require the account to be enabled, and issue a random, short-lived, per-instance RR Operations API token.
 
 Suggested success response:
 ```json
