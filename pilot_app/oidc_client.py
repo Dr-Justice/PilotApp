@@ -102,7 +102,7 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        self.server.done.set()
+        type(self).completed.set()
 
     def log_message(self, _format, *_args):
         return
@@ -150,10 +150,7 @@ def authenticate_desktop() -> dict:
         worker.start()
         if not webbrowser.open(authorization_url, new=1, autoraise=True):
             raise DesktopOIDCError("Could not open the browser. Set a default browser and try again.")
-        deadline = time.monotonic() + LOGIN_TIMEOUT_SECONDS
-        while time.monotonic() < deadline and not handler.completed.is_set():
-            server.handle_request()
-        if not handler.completed.is_set():
+        if not handler.completed.wait(LOGIN_TIMEOUT_SECONDS):
             raise DesktopOIDCError("FleetTracker sign-in timed out.")
         result = handler.result or {}
     finally:
