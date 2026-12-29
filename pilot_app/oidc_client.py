@@ -83,16 +83,16 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         error = (params.get("error_description") or params.get("error") or [""])[0]
         if parsed.path != "/callback" or not secrets.compare_digest(state, self.expected_state):
             status, message = 400, "Authentication response rejected. You may close this window."
-            self.result = {"error": "Invalid or missing OIDC state."}
+            type(self).result = {"error": "Invalid or missing OIDC state."}
         elif error:
             status, message = 400, "FleetTracker sign-in was not completed. You may close this window."
-            self.result = {"error": error}
+            type(self).result = {"error": error}
         elif not code:
             status, message = 400, "FleetTracker did not return an authorization code."
-            self.result = {"error": "Authorization code missing."}
+            type(self).result = {"error": "Authorization code missing."}
         else:
             status, message = 200, "RR Pilot App sign-in completed. You may close this window and return to the app."
-            self.result = {"code": code}
+            type(self).result = {"code": code}
         body = ("<!doctype html><html><head><meta charset='utf-8'><title>RR Pilot App</title></head>"
                 "<body style='background:#070D12;color:#DCEAF0;font:16px Segoe UI;padding:3rem'>"
                 f"<h2>{message}</h2></body></html>").encode("utf-8")
