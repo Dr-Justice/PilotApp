@@ -2510,22 +2510,13 @@ class Companion:
         if not self.access_token:
             messagebox.showwarning("Authentication required", "Sign in with FleetTracker before testing the server.")
             return
-        payload = {
-            "schema_version": 2,
-            "client_version": APP_VERSION,
-            "pilot": self.callsign.get().strip() or "TEST-PILOT",
-            "flight_password": self.flight_password.get().strip(),
-            "observed_at": utc_now(),
-            "source": "companion_test",
-            "position": {"x": 1000.0, "y": 2000.0, "z": 300.0},
-            "instruments": {
-                "speed": 100.0, "heading": 90.0, "altitude": 1200.0,
-                "radar_altitude": 500.0, "vertical_speed": 0.0
-            }
-        }
         try:
-            status = post_json(TELEMETRY_ENDPOINT, self.access_token, payload)
-            messagebox.showinfo("Server test", f"Server responded with HTTP {status}.")
+            ping_url = TELEMETRY_ENDPOINT.rsplit("/", 1)[0] + "/api/auth/desktop/ping"
+            response = post_json_response(ping_url, self.access_token, {}, timeout=8)
+            if response.get("authenticated") is True:
+                messagebox.showinfo("Server test", "FleetTracker authentication and RR Operations server connection succeeded.")
+            else:
+                raise RuntimeError("RR Operations did not confirm the authenticated session.")
         except Exception as exc:
             messagebox.showerror("Server test failed", str(exc))
 
