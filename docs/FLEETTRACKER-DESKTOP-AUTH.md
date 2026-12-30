@@ -39,7 +39,15 @@ Suggested success response:
 }
 ```
 
-The server should store only a hash of the opaque token, associate it with account ID and a unique app-session ID, and expire/revoke it independently per Pilot App instance.
+The server stores the opaque token against the internal account ID resolved from the validated FleetTracker `(issuer, sub)` pair. The Pilot App never sends an account ID or uses callsign as identity. Each app launch creates a unique `client_session_id`; the server binds the registered connection to the authenticated account and that session ID. Only one active Pilot App connection is allowed per account.
+
+### POST `/api/auth/desktop/ping`
+
+Content type: `application/json`
+
+Authorization: `Bearer <access_token>`
+
+Returns `{"authenticated": true}` only for a currently valid desktop bearer session. This is the Pilot App's non-mutating Test Connection check; it does not register a pilot or submit synthetic telemetry.
 
 ### POST `/api/auth/desktop/logout`
 
@@ -59,8 +67,8 @@ After the exchange, the returned RR Operations token is sent as the bearer token
 - `/api/game-status`
 - `/api/flight`
 
-The server must accept a valid desktop session token on these routes in place of the legacy shared ingest token. Keep the existing flight-password/group-assignment behavior separate from identity and role authorization.
+The server must require a valid desktop session token on these routes; the legacy shared ingest token is not accepted. The authenticated account is resolved from the bearer token on every request, and the account must match the account bound to the registered `client_session_id`. Keep flight-password/group-assignment behavior separate from identity and role authorization. A second connection for the same account must return HTTP 409 without modifying the first connection. The Pilot App presents that conflict clearly and leaves the existing connection untouched.
 
 ## Deployment sequencing
 
-The Pilot App branch is not production-ready until the server implements the desktop exchange/logout endpoints and recognizes the resulting per-instance bearer tokens on the existing telemetry routes. Do not remove the legacy ingest-token path until the updated Pilot App is deployed and verified.
+The Pilot App branch requires the matching RR Operations server implementation of desktop exchange/logout and account-bound bearer authentication. Deploy and test the Pilot App update against that server implementation before deploying the server change to production. Do not reintroduce the legacy shared ingest token.
