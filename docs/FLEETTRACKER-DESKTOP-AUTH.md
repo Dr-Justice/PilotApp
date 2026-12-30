@@ -41,6 +41,14 @@ Suggested success response:
 
 The server stores the opaque token against the internal account ID resolved from the validated FleetTracker `(issuer, sub)` pair. The Pilot App never sends an account ID or uses callsign as identity. Each app launch creates a unique `client_session_id`; the server binds the registered connection to the authenticated account and that session ID. Only one active Pilot App connection is allowed per account.
 
+### POST `/api/auth/desktop/ping`
+
+Content type: `application/json`
+
+Authorization: `Bearer <access_token>`
+
+Returns `{"authenticated": true}` only for a currently valid desktop bearer session. This is the Pilot App's non-mutating Test Connection check; it does not register a pilot or submit synthetic telemetry.
+
 ### POST `/api/auth/desktop/logout`
 
 Content type: `application/json`
