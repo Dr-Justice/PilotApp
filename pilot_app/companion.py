@@ -1363,6 +1363,27 @@ class Companion:
                 "observed_at": utc_now(),
                 "source": "pilot_app_connect"
             }, timeout=5)
+        except HTTPError as exc:
+            try:
+                error_body = exc.read().decode("utf-8", errors="replace")
+                error_data = json.loads(error_body) if error_body else {}
+            except (ValueError, OSError):
+                error_data = {}
+            if exc.code == 409:
+                detail = str(error_data.get("error") or "This FleetTracker account already has an active Pilot App connection.")
+                messagebox.showerror(
+                    "Pilot App Already Connected",
+                    detail + "\n\nDisconnect the other Pilot App instance before connecting here. "
+                    "The existing connection has not been replaced."
+                )
+            elif exc.code in (401, 403):
+                messagebox.showerror(
+                    "FleetTracker Session Rejected",
+                    "The server did not accept this FleetTracker session. Sign out and sign in again, then retry."
+                )
+            else:
+                messagebox.showerror("Connection failed", f"Server rejected the connection (HTTP {exc.code}).\n\n{error_data.get('error', str(exc))}")
+            return
         except Exception as exc:
             messagebox.showerror("Connection failed", f"Could not connect to the server or initialize telemetry dependencies.\n\n{exc}")
             return
