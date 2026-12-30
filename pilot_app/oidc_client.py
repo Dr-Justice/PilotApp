@@ -191,13 +191,19 @@ def authenticate_desktop() -> dict:
         raise DesktopOIDCError(str(exchange.get("error", "RR Operations did not issue an application token.")))
     if not isinstance(expires_in, (int, float)) or expires_in <= 0:
         raise DesktopOIDCError("RR Operations returned an invalid application-token lifetime.")
+    # The server must bind this opaque token to the FleetTracker (issuer, sub)
+    # identity. Require the subject in the exchange response as an explicit
+    # consistency signal; never substitute callsign or a client-supplied ID.
+    subject = exchange.get("subject")
+    if not isinstance(subject, str) or not subject.strip():
+        raise DesktopOIDCError("RR Operations did not confirm the FleetTracker subject for this session.")
     return {
         "access_token": access_token,
         "expires_in": int(expires_in),
         "callsign": exchange.get("callsign"),
         "role": exchange.get("role", "Member"),
         "is_owner": bool(exchange.get("is_owner", False)),
-        "subject": exchange.get("subject"),
+        "subject": subject.strip(),
     }
 
 
