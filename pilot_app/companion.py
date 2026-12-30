@@ -1302,6 +1302,48 @@ class Companion:
             self.own_ship_label.configure(text=f"SHIP  /  {self.ship_status.get().replace('Ship: ', '')}")
             self.own_instruments_label.configure(text=self.instruments_status.get().upper())
 
+    def _apply_active_waypoint_response(self, response):
+        """Apply account-scoped waypoint state returned by the server heartbeat.
+
+        A missing key means this server version has not implemented waypoint
+        delivery yet, so preserve the current display. An explicit null means
+        the account has cleared its active waypoint.
+        """
+        if not isinstance(response, dict) or "active_waypoint" not in response:
+            return
+
+        waypoint = response.get("active_waypoint")
+        if isinstance(waypoint, dict) and isinstance(waypoint.get("waypoint"), dict):
+            waypoint = waypoint["waypoint"]
+
+        if waypoint is None:
+            name = None
+            detail = None
+        elif isinstance(waypoint, dict):
+            name = str(waypoint.get("name") or "").strip() or None
+            detail_value = waypoint.get("detail") or waypoint.get("description")
+            if not detail_value:
+                coordinates = waypoint.get("coordinates")
+                if not isinstance(coordinates, dict):
+                    coordinates = {
+                        key: waypoint.get(key) for key in ("x", "y", "z")
+                    }
+                if all(coordinates.get(key) is not None for key in ("x", "y", "z")):
+                    detail_value = (
+                        f"X {coordinates['x']}  Y {coordinates['y']}  "
+                        f"Z {coordinates['z']}"
+                    )
+            detail = str(detail_value).strip() if detail_value else None
+        else:
+            self.log("Ignoring malformed active waypoint in server heartbeat.")
+            return
+
+        try:
+            self.root.after(0, self.fps_overlay.set_waypoint, name, detail)
+        except (RuntimeError, tk.TclError):
+            # The UI may already be shutting down while the network worker exits.
+            pass
+
     def _flight_poll_loop(self):
         base_url = self.cfg["endpoint"].rsplit("/", 1)[0]
         heartbeat_url = base_url + "/api/heartbeat"
@@ -1318,6 +1360,7 @@ class Companion:
                 }, timeout=5)
                 if not heartbeat.get("connected"):
                     break
+                self._apply_active_waypoint_response(heartbeat)
                 response = post_json_response(roster_url, self.cfg["token"], {"pilot": self.cfg["callsign"]}, timeout=5)
                 self.flight_group_enabled = bool(response.get("sharing_enabled"))
                 self.root.after(0, self._render_members, response.get("members", []))
