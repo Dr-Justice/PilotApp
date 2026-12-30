@@ -31,7 +31,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from auto_update import check_for_updates
 from overlay import FPSOverlay
-from oidc_client import authenticate_desktop, revoke_desktop_session, DesktopOIDCError
+from oidc_client import authenticate_desktop, revoke_desktop_session, DesktopOIDCError, account_designation
 
 APP_VERSION = "1.0"
 TELEMETRY_ENDPOINT = "https://raccoonops.org/telemetry"
@@ -681,6 +681,7 @@ class Companion:
         self.access_token = ""
         self.authenticated_subject = ""
         self.authenticated_role = ""
+        self.authenticated_is_owner = False
         self.auth_button = None
         self.auth_in_progress = False
         self.auth_status = tk.StringVar(value="NOT SIGNED IN // FLEETTRACKER REQUIRED")
@@ -951,7 +952,9 @@ class Companion:
                     self.access_token = token
                     self.authenticated_subject = str(result.get("subject") or "")
                     self.authenticated_role = str(result.get("role") or "Member")
-                    self.auth_status.set("AUTHENTICATED // " + self.authenticated_role.upper())
+                    self.authenticated_is_owner = bool(result.get("is_owner", False))
+                    designation = account_designation(self.authenticated_role, self.authenticated_is_owner)
+                    self.auth_status.set("AUTHENTICATED // " + designation.upper())
                     self.auth_in_progress = False
                     if self.auth_button:
                         self.auth_button.text = "FLEETTRACKER AUTHENTICATED"

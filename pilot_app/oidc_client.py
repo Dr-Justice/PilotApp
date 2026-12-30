@@ -108,6 +108,11 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         return
 
 
+def account_designation(role: str, is_owner: bool = False) -> str:
+    """Return the Pilot App account label without changing operational permissions."""
+    return "Owner" if is_owner else str(role or "Member")
+
+
 def authenticate_desktop() -> dict:
     """Run native OIDC login and exchange the ID token for an RR API token."""
     metadata_url = urllib.parse.urljoin(ISSUER, ".well-known/openid-configuration")
@@ -191,6 +196,7 @@ def authenticate_desktop() -> dict:
         "expires_in": int(expires_in),
         "callsign": exchange.get("callsign"),
         "role": exchange.get("role", "Member"),
+        "is_owner": bool(exchange.get("is_owner", False)),
         "subject": exchange.get("subject"),
     }
 
