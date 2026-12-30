@@ -1361,7 +1361,7 @@ class Companion:
                 if not heartbeat.get("connected"):
                     break
                 self._apply_active_waypoint_response(heartbeat)
-                response = post_json_response(roster_url, self.cfg["token"], {"pilot": self.cfg["callsign"]}, timeout=5)
+                response = post_json_response(roster_url, self.cfg["token"], {"pilot": self.cfg["callsign"], "client_session_id": session_id}, timeout=5)
                 self.flight_group_enabled = bool(response.get("sharing_enabled"))
                 self.root.after(0, self._render_members, response.get("members", []))
             except Exception as exc:
@@ -1406,6 +1406,27 @@ class Companion:
                 "observed_at": utc_now(),
                 "source": "pilot_app_connect"
             }, timeout=5)
+        except HTTPError as exc:
+            try:
+                error_body = exc.read().decode("utf-8", errors="replace")
+                error_data = json.loads(error_body) if error_body else {}
+            except (ValueError, OSError):
+                error_data = {}
+            if exc.code == 409:
+                detail = str(error_data.get("error") or "This FleetTracker account already has an active Pilot App connection.")
+                messagebox.showerror(
+                    "Pilot App Already Connected",
+                    detail + "\n\nDisconnect the other Pilot App instance before connecting here. "
+                    "The existing connection has not been replaced."
+                )
+            elif exc.code in (401, 403):
+                messagebox.showerror(
+                    "FleetTracker Session Rejected",
+                    "The server did not accept this FleetTracker session. Sign out and sign in again, then retry."
+                )
+            else:
+                messagebox.showerror("Connection failed", f"Server rejected the connection (HTTP {exc.code}).\n\n{error_data.get('error', str(exc))}")
+            return
         except Exception as exc:
             messagebox.showerror("Connection failed", f"Could not connect to the server or initialize telemetry dependencies.\n\n{exc}")
             return
@@ -2532,22 +2553,13 @@ class Companion:
         if not self.access_token:
             messagebox.showwarning("Authentication required", "Sign in with FleetTracker before testing the server.")
             return
-        payload = {
-            "schema_version": 2,
-            "client_version": APP_VERSION,
-            "pilot": self.callsign.get().strip() or "TEST-PILOT",
-            "flight_password": self.flight_password.get().strip(),
-            "observed_at": utc_now(),
-            "source": "companion_test",
-            "position": {"x": 1000.0, "y": 2000.0, "z": 300.0},
-            "instruments": {
-                "speed": 100.0, "heading": 90.0, "altitude": 1200.0,
-                "radar_altitude": 500.0, "vertical_speed": 0.0
-            }
-        }
         try:
-            status = post_json(TELEMETRY_ENDPOINT, self.access_token, payload)
-            messagebox.showinfo("Server test", f"Server responded with HTTP {status}.")
+            ping_url = TELEMETRY_ENDPOINT.rsplit("/", 1)[0] + "/api/auth/desktop/ping"
+            response = post_json_response(ping_url, self.access_token, {}, timeout=8)
+            if response.get("authenticated") is True:
+                messagebox.showinfo("Server test", "FleetTracker authentication and RR Operations server connection succeeded.")
+            else:
+                raise RuntimeError("RR Operations did not confirm the authenticated session.")
         except Exception as exc:
             messagebox.showerror("Server test failed", str(exc))
 
