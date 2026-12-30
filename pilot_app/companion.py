@@ -1318,7 +1318,7 @@ class Companion:
                 }, timeout=5)
                 if not heartbeat.get("connected"):
                     break
-                response = post_json_response(roster_url, self.cfg["token"], {"pilot": self.cfg["callsign"]}, timeout=5)
+                response = post_json_response(roster_url, self.cfg["token"], {"pilot": self.cfg["callsign"], "client_session_id": session_id}, timeout=5)
                 self.flight_group_enabled = bool(response.get("sharing_enabled"))
                 self.root.after(0, self._render_members, response.get("members", []))
             except Exception as exc:
