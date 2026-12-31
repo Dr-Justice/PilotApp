@@ -1175,20 +1175,8 @@ class Companion:
 
     def _render_members(self, members):
         """Forward the current flight roster to the in-game overlay."""
-        incoming = list(members or [])
-        if not self.flight_group_enabled:
-            incoming = []
+        incoming = list(members or []) if self.flight_group_enabled else []
         self.flight_members = incoming
-        self._flight_member_visual_signature = (
-            self.flight_group_enabled,
-            tuple(
-                (str(member.get("pilot", "UNKNOWN")),
-                 bool(member.get("in_game", True)),
-                 self._member_condition(member),
-                 tuple(sorted((member.get("telemetry") or {}).items())))
-                for member in incoming
-            )
-        )
         if hasattr(self, "fps_overlay"):
             self.fps_overlay.set_squad(incoming)
 
