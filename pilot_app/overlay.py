@@ -62,6 +62,12 @@ class FPSOverlay:
         except tk.TclError:
             logger.exception("Fullscreen overlay colour-key transparency unavailable")
 
+        self.atc_indicator = tk.Label(
+            self.overlay_window, text="ATC OFF", bg=self.KEY_COLOR, fg=self.MUTED,
+            font=("Consolas", 10, "bold"), anchor="e"
+        )
+        self.atc_indicator.place(relx=1.0, x=-24, y=24, anchor="ne")
+
         # The two content panels are independent borderless owned windows.
         # Their colour-key backgrounds keep all panel space transparent.
         self.waypoint_window = self._create_panel_window(
@@ -103,11 +109,6 @@ class FPSOverlay:
         self.squad_editbar = self._make_editbar(
             self.squad_panel, "squad", "SQUAD STATUS"
         )
-        self.atc_indicator = tk.Label(
-            self.squad_panel, text="ATC OFF", bg=self.KEY_COLOR, fg=self.MUTED,
-            font=("Consolas", 10, "bold"), anchor="e"
-        )
-        self.atc_indicator.pack(fill="x", padx=12, pady=(2, 0))
         self.squad_frame = tk.Frame(self.squad_panel, bg=self.KEY_COLOR)
         self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
         self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
