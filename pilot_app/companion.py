@@ -716,7 +716,11 @@ class Companion:
         # The window can grow freely; only the usability minimum is enforced.
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
-        self.fps_overlay = FPSOverlay(self.root, is_star_citizen_foreground)
+        self.fps_overlay = FPSOverlay(
+            self.root, is_star_citizen_foreground,
+            on_disconnect_all=self.disconnect_all,
+            on_toggle_atc=self.toggle_atc,
+        )
 
     @staticmethod
     def _load_user_settings():
@@ -1170,100 +1174,23 @@ class Companion:
             canvas.create_text(cx, 35, text="☠", fill="#c0c4c6", font=("Segoe UI Symbol", 29, "bold"))
 
     def _render_members(self, members):
-        # The roster endpoint is polled every three seconds. Do not destroy and
-        # recreate every token on every poll: that caused visible flicker and
-        # layout/scroll-region churn that could coincide with /showlocation.
-        def visual_signature(items):
-            result = []
-            for member in (items or []):
-                telemetry = member.get("telemetry") or {}
-                result.append((
-                    str(member.get("pilot", "UNKNOWN")),
-                    bool(member.get("in_game", True)),
-                    self._member_condition(member),
-                    telemetry.get("shield_health"),
-                    telemetry.get("hull_health"),
-                    (telemetry.get("pilot_state") or {}).get("locomotion", telemetry.get("locomotion")),
-                    tuple(sorted((telemetry.get("actor_vitals") or telemetry.get("vitals") or {}).items())),
-                ))
-            return tuple(result)
-
-        if hasattr(self, "fps_overlay"):
-            self.fps_overlay.set_squad(members)
-        signature = (self.flight_group_enabled, visual_signature(members))
-        if signature == self._flight_member_visual_signature:
-            return
-        self._flight_member_visual_signature = signature
-
-        # Preserve the user's scroll position if a visible roster change really
-        # requires rebuilding the token grid.
-        canvas = getattr(self, "operations_canvas", None)
-        yview = canvas.yview() if canvas is not None and canvas.winfo_exists() else None
-
-        for child in self.members_frame.winfo_children():
-            child.destroy()
+        """Forward the current flight roster to the in-game overlay."""
+        incoming = list(members or [])
         if not self.flight_group_enabled:
-            ttk.Label(self.members_frame, text="You are Unassigned. Your Flight roster will appear when Ops assigns you to a Group.",
-                      style="Card.TLabel").pack(anchor="w", pady=6)
-            return
-        if not members:
-            ttk.Label(self.members_frame, text="No other pilots currently reporting to this Flight.",
-                      style="Card.TLabel").pack(anchor="w", pady=6)
-            return
-        for index, member in enumerate(members):
-            condition = self._member_condition(member)
-            telemetry = member.get("telemetry") or {}
-            pilot_state = telemetry.get("pilot_state") or {}
-            locomotion = pilot_state.get("locomotion", telemetry.get("locomotion"))
-            # Star Citizen locomotion enum: 1=ON_FOOT, 2=EVA, 3=SEATED.
-            # Unknown state remains in the seated-style view rather than guessing FPS.
-            is_fps = locomotion in (1, 2, "1", "2", "ON_FOOT", "EVA")
-            vitals = telemetry.get("actor_vitals") or telemetry.get("vitals") or {}
-            # Fixed square tiles prevent the grid from stretching tokens into
-            # wide cards as the operations viewport changes width.
-            card = tk.Frame(
-                self.members_frame, bg=self.colors["surface"], width=174, height=174,
-                padx=7, pady=6, highlightthickness=1,
-                highlightbackground=("#71343d" if condition == "DOWNED" else
-                                     ("#45494c" if condition == "DEAD" else self.colors["border"]))
+            incoming = []
+        self.flight_members = incoming
+        self._flight_member_visual_signature = (
+            self.flight_group_enabled,
+            tuple(
+                (str(member.get("pilot", "UNKNOWN")),
+                 bool(member.get("in_game", True)),
+                 self._member_condition(member),
+                 tuple(sorted((member.get("telemetry") or {}).items())))
+                for member in incoming
             )
-            card.grid(row=index // 3, column=index % 3, sticky="n", padx=5, pady=5)
-            # Children are packed inside the card, so disable PACK propagation.
-            # grid_propagate(False) does not constrain packed child geometry.
-            card.pack_propagate(False)
-            token = tk.Canvas(card, width=70, height=70, bg=self.colors["surface"], highlightthickness=0)
-            token.pack(pady=(0, 1))
-            self._draw_member_token(token, condition)
-            name = str(member.get("pilot", "UNKNOWN"))
-            tk.Label(card, text=name, bg=self.colors["surface"],
-                     fg=("#b9a1a4" if condition != "ACTIVE" else self.colors["text"]),
-                     font=("Bahnschrift", 9, "bold"), wraplength=150).pack(pady=(1, 2))
-            if condition == "DOWNED":
-                status_text, status_color = "♥  DOWNED", "#ff5967"
-            elif condition == "DEAD":
-                status_text, status_color = "☠  KIA", "#aeb4b7"
-            elif condition == "NOT_IN_GAME":
-                status_text, status_color = "○  PILOT NOT IN GAME", "#91a0a5"
-            else:
-                status_text, status_color = "●  ACTIVE", "#70e0ce"
-            tk.Label(card, text=status_text, bg=self.colors["surface"], fg=status_color,
-                     font=("Consolas", 7, "bold")).pack(pady=(0, 2))
-            if condition == "NOT_IN_GAME":
-                pass
-            elif is_fps:
-                self._draw_compact_member_bar(card, "HLTH", vitals.get("HEALTH", vitals.get("health")), "#39ff75")
-                self._draw_compact_member_bar(card, "FOOD", vitals.get("HUNGER", vitals.get("hunger")), "#ffb347")
-                self._draw_compact_member_bar(card, "DRINK", vitals.get("THIRST", vitals.get("thirst")), "#00d2ff")
-            else:
-                self._draw_compact_member_bar(card, "SHD", (telemetry.get("shield_health")*100), "#00d2ff")
-                self._draw_compact_member_bar(card, "HULL", (telemetry.get("hull_health")*100),
-                                              self._hull_color(telemetry.get("hull_health")*100))
-        for col in range(3):
-            self.members_frame.columnconfigure(col, weight=0, minsize=184)
-
-        if yview and canvas is not None and canvas.winfo_exists():
-            canvas.after_idle(lambda view=yview, target=canvas:
-                              target.yview_moveto(view[0]) if target.winfo_exists() else None)
+        )
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.set_squad(incoming)
 
     def _hull_color(self, value):
         try:
@@ -1440,7 +1367,9 @@ class Companion:
         self.stop_event.clear()
         self.start_button = None
         self.stop_button = None
-        self._show_operations()
+        self.fps_overlay.set_atc_active(False)
+        self.fps_overlay.show()
+        self.root.withdraw()
         self._clear_local_game_telemetry()
         self.flight_poll_thread = threading.Thread(target=self._flight_poll_loop, daemon=True)
         self.flight_poll_thread.start()
@@ -1459,12 +1388,12 @@ class Companion:
             return
         if self.atc_connected:
             self.atc_connected = False
-            self.atc_status_var.set("ATC BROADCAST  /  DISCONNECTED")
-            self.atc_button.configure(text="CONNECT TO ATC")
+            if hasattr(self, "fps_overlay"):
+                self.fps_overlay.set_atc_active(False)
             return
         self.atc_connected = True
-        self.atc_status_var.set("ATC BROADCAST  /  ACTIVE")
-        self.atc_button.configure(text="DISCONNECT FROM ATC")
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.set_atc_active(True)
         if self.cfg["auto_location"]:
             self.location_thread = threading.Thread(target=self._location_loop, daemon=True)
             self.location_thread.start()
@@ -1499,7 +1428,11 @@ class Companion:
         self.stop()
         self.flight_connected = False
         self.atc_connected = False
-        self._render_members([])
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.set_atc_active(False)
+            self.fps_overlay.hide()
+            self.fps_overlay.set_squad([])
+        self._render_members([]) if hasattr(self, "members_frame") else None
         if hasattr(self, "shield_bar"):
             self._set_health_bar(self.shield_bar, None)
             self._set_health_bar(self.hull_bar, None)
@@ -1513,6 +1446,7 @@ class Companion:
                 self.access_token = ""
             self.root.destroy()
             return
+        self.root.deiconify()
         self._show_settings()
 
     def _entry(self, parent, label, variable, row, show=None):
