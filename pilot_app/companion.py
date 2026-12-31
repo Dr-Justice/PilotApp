@@ -1543,27 +1543,8 @@ class Companion:
                 seated = bool(self.pilot_is_seated)
             self.fps_overlay.set_context(in_game=True, seated=seated)
 
-        # Everything below this point belongs to the legacy Pilot Operations UI.
-        if not self.flight_connected:
-            return
-
-        self._render_player_status(locomotion, vitals, breathable)
-        self.ship_status.set(f"Ship: {ship or '—'}")
-        if instruments:
-            self.instruments_status.set(
-                "Speed {speed} | Alt {altitude} | Radar alt {radar_altitude} | Vertical {vertical_speed}".format(
-                    speed=display_number(instruments.get("speed")),
-                    altitude=display_number(instruments.get("altitude"), " m"),
-                    radar_altitude=display_number(instruments.get("radar_altitude"), " m"),
-                    vertical_speed=display_number(instruments.get("vertical_speed"), " m/s"),
-                )
-            )
-        else:
-            self.instruments_status.set("Speed — | Altitude — | Vertical —")
-        if hasattr(self, "shield_bar"):
-            self._set_health_bar(self.shield_bar, shield)
-            self._set_health_bar(self.hull_bar, hull)
-        self._update_own_status()
+        # The overlay is the only live telemetry presentation surface.
+        return
 
     def log(self, message):
         # Diagnostics are written to pilot_app.log beside the executable.
