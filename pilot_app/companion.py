@@ -30,6 +30,8 @@ from urllib.error import URLError, HTTPError
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from auto_update import check_for_updates
+from overlay import FPSOverlay
+from oidc_client import authenticate_desktop, revoke_desktop_session, DesktopOIDCError, account_designation
 
 APP_VERSION = "1.0"
 TELEMETRY_ENDPOINT = "https://raccoonops.org/telemetry"
@@ -478,97 +480,83 @@ class SciToggle(tk.Frame):
     def _draw(self, *_args):
         from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
+        c = self.colors
         active = bool(self.variable.get())
         self.value.configure(text=self.on_text if active else self.off_text)
         scale, width, height = 4, 96, 48
         im = Image.new("RGBA", (width*scale, height*scale), (0, 0, 0, 0))
-
-        # Soft shadow under the entire metal housing.
         shadow = Image.new("RGBA", im.size, (0, 0, 0, 0))
-        sd = ImageDraw.Draw(shadow)
-        sd.rounded_rectangle((5*scale, 8*scale, 94*scale, 43*scale),
-                             radius=18*scale, fill=(0, 0, 0, 150))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(2.4*scale))
-        im.alpha_composite(shadow)
+        ImageDraw.Draw(shadow).rounded_rectangle(
+            (5*scale, 8*scale, 94*scale, 43*scale),
+            radius=18*scale, fill=(0, 0, 0, 150))
+        im.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(2.4*scale)))
 
-        # Outer chrome-blue bezel with a vertical metallic gradient.
         bezel = Image.new("RGBA", im.size, (0, 0, 0, 0))
         bd = ImageDraw.Draw(bezel)
         bx0, by0, bx1, by1 = 3*scale, 6*scale, 94*scale, 38*scale
+        top = c.get("white", "#FFFFFF")
+        bottom = c.get("border", "#505050")
         for y in range(by0, by1+1):
             t = (y-by0)/(by1-by0)
-            if t < .22:
-                c = self._mix("#F1FCFF", "#69C9F5", t/.22)
-            elif t < .72:
-                c = self._mix("#69C9F5", "#1476B7", (t-.22)/.50)
-            else:
-                c = self._mix("#1476B7", "#063D69", (t-.72)/.28)
-            bd.line((bx0, y, bx1, y), fill=c, width=1)
-        bezel_mask = Image.new("L", im.size, 0)
-        ImageDraw.Draw(bezel_mask).rounded_rectangle((bx0, by0, bx1, by1),
-                                                      radius=18*scale, fill=255)
-        im.alpha_composite(Image.composite(bezel, Image.new("RGBA", im.size), bezel_mask))
+            bd.line((bx0, y, bx1, y), fill=self._mix(top, bottom, t), width=1)
+        mask = Image.new("L", im.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (bx0, by0, bx1, by1), radius=18*scale, fill=255)
+        im.alpha_composite(Image.composite(bezel, Image.new("RGBA", im.size), mask))
 
-        # Fine bright rim and dark inner channel.
         d = ImageDraw.Draw(im)
         d.rounded_rectangle((5*scale, 8*scale, 92*scale, 36*scale),
-                            radius=14*scale, outline="#B9EDFF", width=scale)
+                            radius=14*scale, outline=c.get("white", "#FFFFFF"), width=scale)
         d.rounded_rectangle((8*scale, 10*scale, 89*scale, 34*scale),
-                            radius=12*scale, fill="#101A20", outline="#263C48", width=scale)
-        # Inner channel gradient gives the recessed, glassy depth.
+                            radius=12*scale, fill=c.get("entry", "#101010"),
+                            outline=c.get("border", "#505050"), width=scale)
         channel = Image.new("RGBA", im.size, (0, 0, 0, 0))
         cd = ImageDraw.Draw(channel)
         for y in range(11*scale, 34*scale):
             t = (y-11*scale)/(23*scale)
-            color = self._mix("#27343B", "#080F14", t)
-            cd.line((9*scale, y, 88*scale, y), fill=color, width=1)
+            cd.line((9*scale, y, 88*scale, y),
+                    fill=self._mix(c.get("panel_alt", "#252525"), c.get("bg", "#000000"), t),
+                    width=1)
         cm = Image.new("L", im.size, 0)
-        ImageDraw.Draw(cm).rounded_rectangle((9*scale, 11*scale, 88*scale, 33*scale),
-                                              radius=11*scale, fill=255)
+        ImageDraw.Draw(cm).rounded_rectangle(
+            (9*scale, 11*scale, 88*scale, 33*scale), radius=11*scale, fill=255)
         im.alpha_composite(Image.composite(channel, Image.new("RGBA", im.size), cm))
 
-        # Raised circular metal control. Its position indicates the state.
-        cx = (25 if not active else 72)*scale
-        cy = 22*scale
-        r = 19*scale
+        cx, cy, radius = (72 if active else 25)*scale, 22*scale, 19*scale
         knob_shadow = Image.new("RGBA", im.size, (0, 0, 0, 0))
-        ks = ImageDraw.Draw(knob_shadow)
-        ks.ellipse((cx-r, cy-r+2*scale, cx+r, cy+r+2*scale), fill=(0, 0, 0, 190))
-        knob_shadow = knob_shadow.filter(ImageFilter.GaussianBlur(1.8*scale))
-        im.alpha_composite(knob_shadow)
-
-        # Beveled outer ring.
+        ImageDraw.Draw(knob_shadow).ellipse(
+            (cx-radius, cy-radius+2*scale, cx+radius, cy+radius+2*scale),
+            fill=(0, 0, 0, 190))
+        im.alpha_composite(knob_shadow.filter(ImageFilter.GaussianBlur(1.8*scale)))
         d = ImageDraw.Draw(im)
-        d.ellipse((cx-r, cy-r, cx+r, cy+r), fill="#0A5B91", outline="#D8F6FF", width=scale)
-        d.ellipse((cx-r+scale, cy-r+scale, cx+r-scale, cy+r-scale),
-                  fill="#4DB5E5", outline="#176EAA", width=scale)
-        # Metallic face gradient.
+        accent = c.get("accent", "#FFEB00") if active else c.get("muted", "#929292")
+        accent_active = c.get("accent_active", accent)
+        d.ellipse((cx-radius, cy-radius, cx+radius, cy+radius),
+                  fill=c.get("panel_alt", "#252525"), outline=c.get("white", "#FFFFFF"), width=scale)
+        d.ellipse((cx-radius+scale, cy-radius+scale, cx+radius-scale, cy+radius-scale),
+                  fill=accent, outline=c.get("border", "#505050"), width=scale)
         face = Image.new("RGBA", im.size, (0, 0, 0, 0))
         fd = ImageDraw.Draw(face)
         fr = 14*scale
         for y in range(cy-fr, cy+fr+1):
             t = (y-(cy-fr))/(2*fr)
-            if t < .48:
-                color = self._mix("#D9F5FF", "#7FC5E8", t/.48)
-            else:
-                color = self._mix("#7FC5E8", "#D5F1FC", (t-.48)/.52)
-            fd.line((cx-fr, y, cx+fr, y), fill=color, width=1)
+            fd.line((cx-fr, y, cx+fr, y),
+                    fill=self._mix(accent_active, accent, t), width=1)
         fm = Image.new("L", im.size, 0)
         ImageDraw.Draw(fm).ellipse((cx-fr, cy-fr, cx+fr, cy+fr), fill=255)
         im.alpha_composite(Image.composite(face, Image.new("RGBA", im.size), fm))
         d = ImageDraw.Draw(im)
-        d.ellipse((cx-fr, cy-fr, cx+fr, cy+fr), outline="#3D91BD", width=scale)
+        d.ellipse((cx-fr, cy-fr, cx+fr, cy+fr),
+                  outline=c.get("border", "#505050"), width=scale)
         d.arc((cx-fr+2*scale, cy-fr+2*scale, cx+fr-2*scale, cy+fr-2*scale),
-              start=195, end=345, fill="#FFFFFF", width=scale)
-
+              start=195, end=345, fill=c.get("white", "#FFFFFF"), width=scale)
         if self._hover:
-            # Subtle highlight only; retain the reference's metallic appearance.
             overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))
-            od = ImageDraw.Draw(overlay)
-            od.rounded_rectangle((5*scale, 8*scale, 92*scale, 36*scale),
-                                 radius=14*scale, outline=(220, 248, 255, 80), width=scale)
+            ImageDraw.Draw(overlay).rounded_rectangle(
+                (5*scale, 8*scale, 92*scale, 36*scale),
+                radius=14*scale, outline=(*tuple(int(c.get("accent", "#FFEB00")[i:i+2], 16) for i in (1, 3, 5)), 100),
+                width=scale)
             im.alpha_composite(overlay)
-
         im = im.resize((width, height), Image.Resampling.LANCZOS)
         self._switch_image = ImageTk.PhotoImage(im)
         self.canvas.delete("all")
@@ -619,22 +607,21 @@ class SciButton(tk.Canvas):
         c = self.colors
         w, h = max(self.winfo_width(), 80), max(self.winfo_height(), 36)
         self.delete("all")
-        if self.kind == "accent":
-            edge, fill = c.get("accent", "#70E0CE"), "#10463F"
-        elif self.kind == "danger":
-            edge, fill = c.get("danger", "#F06B68"), "#351B22"
+        if self.kind == "danger":
+            edge, fill = c.get("danger", "#F06B68"), c.get("button", "#252525")
         else:
-            edge, fill = c.get("cyan", "#57C7F0"), "#0B202B"
+            edge, fill = c.get("border", "#505050"), c.get("button", "#252525")
         if self._hover:
-            fill = "#17404B" if self.kind != "danger" else "#54242B"
-            edge = c.get("accent_active", "#B2FFF1") if self.kind != "danger" else c.get("danger", "#F06B68")
+            fill = c.get("panel_alt", "#252525")
+            if self.kind != "danger":
+                edge = c.get("accent_active", c.get("accent", "#FFEB00"))
         if self._pressed:
-            fill = "#1B5960"
+            fill = c.get("surface", "#171717")
         cut = 10
         points = [cut, 1, w-18, 1, w-1, 12, w-1, h-cut, w-12, h-1, 1, h-1, 1, cut]
         self.create_polygon(points, fill=fill, outline=edge, width=2 if self._hover else 1)
         self.create_line(cut+3, 3, min(w-36, 42), 3, fill=edge, width=2)
-        self.create_text(w/2, h/2+1, text=self.text, fill=c.get("white", "#F3FAFC"),
+        self.create_text(w/2, h/2+1, text=self.text, fill=c.get("white", "#FFFFFF"),
                          font=("Bahnschrift", 10), anchor="center")
 
 class Companion:
@@ -691,7 +678,13 @@ class Companion:
 
         self.callsign = tk.StringVar()
         self.flight_password = tk.StringVar()
-        self.token = tk.StringVar()
+        self.access_token = ""
+        self.authenticated_subject = ""
+        self.authenticated_role = ""
+        self.authenticated_is_owner = False
+        self.auth_button = None
+        self.auth_in_progress = False
+        self.auth_status = tk.StringVar(value="NOT SIGNED IN // FLEETTRACKER REQUIRED")
         self.interval = tk.StringVar(value="5")
         self.auto_location = tk.BooleanVar(value=True)
         saved_settings = self._load_user_settings()
@@ -723,6 +716,7 @@ class Companion:
         # The window can grow freely; only the usability minimum is enforced.
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
+        self.fps_overlay = FPSOverlay(self.root, is_star_citizen_foreground)
 
     @staticmethod
     def _load_user_settings():
@@ -760,13 +754,14 @@ class Companion:
                 self.log(f"Could not save Pilot App preferences: {exc}")
 
     def _configure_theme(self):
-        # Modern operations-center palette with restrained military avionics cues.
+        # Raccoon Raccoons organization palette: black, charcoal, silver,
+        # and yellow reserved for highlights and active-state indicators.
         self.colors = {
-            "bg": "#070D12", "surface": "#0A151D", "panel": "#0A151D",
-            "panel_alt": "#10232D", "border": "#294955", "text": "#DCEAF0",
-            "muted": "#8299A4", "accent": "#70E0CE", "accent_active": "#B2FFF1",
-            "amber": "#E7B65D", "danger": "#F06B68", "button": "#102A35",
-            "entry": "#08131B", "white": "#F3FAFC", "cyan": "#57C7F0",
+            "bg": "#000000", "surface": "#171717", "panel": "#171717",
+            "panel_alt": "#252525", "border": "#505050", "text": "#EBEBEB",
+            "muted": "#929292", "accent": "#FFEB00", "accent_active": "#FFEB00",
+            "amber": "#BDBDBD", "danger": "#F06B68", "button": "#252525",
+            "entry": "#101010", "white": "#FFFFFF", "cyan": "#BDBDBD",
         }
         self.root.configure(bg=self.colors["bg"])
         style = ttk.Style(self.root)
@@ -809,21 +804,28 @@ class Companion:
                         font=("Bahnschrift", 10), relief="flat", borderwidth=0)
         style.map("TButton", background=[("active", c["panel_alt"]), ("disabled", c["surface"])],
                   foreground=[("disabled", "#667984")])
-        style.configure("Accent.TButton", background="#14564F", foreground=c["white"],
-                        bordercolor=c["accent"], relief="flat", borderwidth=0)
-        style.map("Accent.TButton", background=[("active", "#1B7569")])
+        # Primary actions remain neutral; organizational yellow is reserved
+        # for highlights and active-state indicators rather than button fills.
+        style.configure("Accent.TButton", background=c["button"], foreground=c["text"],
+                        bordercolor=c["border"], relief="flat", borderwidth=0)
+        style.map("Accent.TButton", background=[("active", c["panel_alt"])])
         style.configure("Danger.TButton", background="#642F36", foreground=c["white"],
                         bordercolor=c["danger"], relief="flat", borderwidth=0)
         style.map("Danger.TButton", background=[("active", "#873B43")])
         style.configure("TCheckbutton", background=c["panel"], foreground=c["text"],
                         font=("Bahnschrift", 10))
-        style.map("TCheckbutton", foreground=[("active", c["accent_active"])])
+        style.map("TCheckbutton", foreground=[("active", c["accent"])])
 
     def _clear_screen(self):
         # Remove screen-specific global wheel bindings before destroying the
         # previous canvas, preventing stale callbacks after reconnecting.
         self.root.unbind_all("<MouseWheel>")
-        persistent = []
+        # The FPS overlay is a separate Toplevel owned by the root. Preserve
+        # it while replacing the legacy settings/operations screen; otherwise
+        # the first screen transition destroys the overlay and its child HUDs.
+        overlay_window = getattr(getattr(self, "fps_overlay", None),
+                                 "overlay_window", None)
+        persistent = [overlay_window] if overlay_window is not None else []
         for child in self.root.winfo_children():
             if child not in persistent:
                 child.destroy()
@@ -905,8 +907,17 @@ class Companion:
         form.pack(fill="x", pady=(4, 8))
         self._entry(form, "Callsign", self.callsign, 0)
         self._entry(form, "Flight Password", self.flight_password, 1, show="•")
-        self._entry(form, "Server Password", self.token, 2, show="•")
-        ttk.Separator(card, orient="horizontal" ).pack(fill="x", pady=(10, 12))
+        ttk.Separator(card, orient="horizontal" ).pack(fill="x", pady=(10, 8))
+        auth_row = ttk.Frame(card, style="Card.TFrame")
+        auth_row.pack(fill="x", pady=(0, 8))
+        self.auth_button = SciButton(
+            auth_row, text="SIGN IN WITH FLEETTRACKER",
+            command=self.sign_in, colors=self.colors, kind="accent"
+        )
+        self.auth_button.pack(side="left")
+        ttk.Label(auth_row, textvariable=self.auth_status, style="Muted.TLabel").pack(
+            side="left", padx=(12, 0), fill="x", expand=True
+        )
         SciToggle(card, text="Game chat", variable=self.chat_hidden, colors=self.colors,
                   off_text="OPEN", on_text="CLOSED").pack(fill="x", pady=5)
         SciToggle(card, text="Connection role", variable=self.my_ship_has_atc, colors=self.colors,
@@ -924,6 +935,43 @@ class Companion:
             setup_message = "TELEMETRY SETUP WARNING  /  " + setup_message
         self.settings_status = tk.StringVar(value=setup_message or "LINK STANDBY")
         ttk.Label(outer, textvariable=self.settings_status, style="Muted.TLabel", wraplength=500).pack(anchor="w", pady=(12, 0))
+
+    def sign_in(self):
+        if self.access_token or self.auth_in_progress:
+            return
+        self.auth_in_progress = True
+        if self.auth_button:
+            self.auth_button.text = "WAITING FOR FLEETTRACKER"
+            self.auth_button._draw()
+        self.auth_status.set("OPENING SECURE SIGN-IN // WAITING FOR BROWSER")
+        def worker():
+            try:
+                result = authenticate_desktop()
+                token = result["access_token"]
+                def success():
+                    self.access_token = token
+                    self.authenticated_subject = str(result.get("subject") or "")
+                    self.authenticated_role = str(result.get("role") or "Member")
+                    self.authenticated_is_owner = bool(result.get("is_owner", False))
+                    designation = account_designation(self.authenticated_role, self.authenticated_is_owner)
+                    self.auth_status.set("AUTHENTICATED // " + designation.upper())
+                    self.auth_in_progress = False
+                    if self.auth_button:
+                        self.auth_button.text = "FLEETTRACKER AUTHENTICATED"
+                        self.auth_button._draw()
+                    self.log("FleetTracker authentication succeeded; server-issued Pilot App session established.")
+                self.root.after(0, success)
+            except Exception as exc:
+                message = str(exc)
+                def failed():
+                    self.auth_status.set("SIGN-IN FAILED // RETRY")
+                    self.auth_in_progress = False
+                    if self.auth_button:
+                        self.auth_button.text = "SIGN IN WITH FLEETTRACKER"
+                        self.auth_button._draw()
+                    messagebox.showerror("FleetTracker sign-in failed", message, parent=self.root)
+                self.root.after(0, failed)
+        threading.Thread(target=worker, daemon=True, name="FleetTrackerOIDC").start()
 
     def _show_operations(self):
         # Keep the operations page fully visible at its minimum size.
@@ -1140,6 +1188,8 @@ class Companion:
                 ))
             return tuple(result)
 
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.set_squad(members)
         signature = (self.flight_group_enabled, visual_signature(members))
         if signature == self._flight_member_visual_signature:
             return
@@ -1252,6 +1302,48 @@ class Companion:
             self.own_ship_label.configure(text=f"SHIP  /  {self.ship_status.get().replace('Ship: ', '')}")
             self.own_instruments_label.configure(text=self.instruments_status.get().upper())
 
+    def _apply_active_waypoint_response(self, response):
+        """Apply account-scoped waypoint state returned by the server heartbeat.
+
+        A missing key means this server version has not implemented waypoint
+        delivery yet, so preserve the current display. An explicit null means
+        the account has cleared its active waypoint.
+        """
+        if not isinstance(response, dict) or "active_waypoint" not in response:
+            return
+
+        waypoint = response.get("active_waypoint")
+        if isinstance(waypoint, dict) and isinstance(waypoint.get("waypoint"), dict):
+            waypoint = waypoint["waypoint"]
+
+        if waypoint is None:
+            name = None
+            detail = None
+        elif isinstance(waypoint, dict):
+            name = str(waypoint.get("name") or "").strip() or None
+            detail_value = waypoint.get("detail") or waypoint.get("description")
+            if not detail_value:
+                coordinates = waypoint.get("coordinates")
+                if not isinstance(coordinates, dict):
+                    coordinates = {
+                        key: waypoint.get(key) for key in ("x", "y", "z")
+                    }
+                if all(coordinates.get(key) is not None for key in ("x", "y", "z")):
+                    detail_value = (
+                        f"X {coordinates['x']}  Y {coordinates['y']}  "
+                        f"Z {coordinates['z']}"
+                    )
+            detail = str(detail_value).strip() if detail_value else None
+        else:
+            self.log("Ignoring malformed active waypoint in server heartbeat.")
+            return
+
+        try:
+            self.root.after(0, self.fps_overlay.set_waypoint, name, detail)
+        except (RuntimeError, tk.TclError):
+            # The UI may already be shutting down while the network worker exits.
+            pass
+
     def _flight_poll_loop(self):
         base_url = self.cfg["endpoint"].rsplit("/", 1)[0]
         heartbeat_url = base_url + "/api/heartbeat"
@@ -1268,7 +1360,8 @@ class Companion:
                 }, timeout=5)
                 if not heartbeat.get("connected"):
                     break
-                response = post_json_response(roster_url, self.cfg["token"], {"pilot": self.cfg["callsign"]}, timeout=5)
+                self._apply_active_waypoint_response(heartbeat)
+                response = post_json_response(roster_url, self.cfg["token"], {"pilot": self.cfg["callsign"], "client_session_id": session_id}, timeout=5)
                 self.flight_group_enabled = bool(response.get("sharing_enabled"))
                 self.root.after(0, self._render_members, response.get("members", []))
             except Exception as exc:
@@ -1276,6 +1369,9 @@ class Companion:
             self.stop_event.wait(3)
 
     def connect_to_flight(self):
+        if not self.access_token:
+            messagebox.showwarning("Authentication required", "Sign in with FleetTracker before initializing the flight link.")
+            return
         if not self.callsign.get().strip():
             messagebox.showwarning("Callsign required", "Enter your callsign.")
             return
@@ -1294,7 +1390,7 @@ class Companion:
                 "callsign": self.callsign.get().strip(),
                 "flight_password": self.flight_password.get().strip(),
                 "endpoint": TELEMETRY_ENDPOINT,
-                "token": self.token.get().strip(),
+                "token": self.access_token,
                 "interval": interval,
                 "auto_location": True,
                 "chat_hidden": self.chat_hidden.get(),
@@ -1310,6 +1406,27 @@ class Companion:
                 "observed_at": utc_now(),
                 "source": "pilot_app_connect"
             }, timeout=5)
+        except HTTPError as exc:
+            try:
+                error_body = exc.read().decode("utf-8", errors="replace")
+                error_data = json.loads(error_body) if error_body else {}
+            except (ValueError, OSError):
+                error_data = {}
+            if exc.code == 409:
+                detail = str(error_data.get("error") or "This FleetTracker account already has an active Pilot App connection.")
+                messagebox.showerror(
+                    "Pilot App Already Connected",
+                    detail + "\n\nDisconnect the other Pilot App instance before connecting here. "
+                    "The existing connection has not been replaced."
+                )
+            elif exc.code in (401, 403):
+                messagebox.showerror(
+                    "FleetTracker Session Rejected",
+                    "The server did not accept this FleetTracker session. Sign out and sign in again, then retry."
+                )
+            else:
+                messagebox.showerror("Connection failed", f"Server rejected the connection (HTTP {exc.code}).\n\n{error_data.get('error', str(exc))}")
+            return
         except Exception as exc:
             messagebox.showerror("Connection failed", f"Could not connect to the server or initialize telemetry dependencies.\n\n{exc}")
             return
@@ -1388,6 +1505,12 @@ class Companion:
             self._set_health_bar(self.hull_bar, None)
 
         if close_after:
+            if self.access_token:
+                try:
+                    revoke_desktop_session(self.access_token)
+                except Exception as exc:
+                    self.log(f"Could not revoke FleetTracker session during shutdown: {exc}")
+                self.access_token = ""
             self.root.destroy()
             return
         self._show_settings()
@@ -1473,10 +1596,23 @@ class Companion:
         with self._telemetry_ui_lock:
             state = self._telemetry_ui_state
             self._telemetry_ui_pending = False
-        if not state or not self.flight_connected:
+        if not state:
             return
 
+        # The FPS HUD is an independent interface. Its game-presence and seat
+        # state must be updated from local telemetry even when the legacy Pilot
+        # Operations screen is not connected to a Flight or being refreshed.
         locomotion, vitals, breathable, ship, instruments, hull, shield = state
+        if hasattr(self, "fps_overlay"):
+            # Seat state is event-driven; locomotion can remain stale after exit.
+            with self.lock:
+                seated = bool(self.pilot_is_seated)
+            self.fps_overlay.set_context(in_game=True, seated=seated)
+
+        # Everything below this point belongs to the legacy Pilot Operations UI.
+        if not self.flight_connected:
+            return
+
         self._render_player_status(locomotion, vitals, breathable)
         self.ship_status.set(f"Ship: {ship or '—'}")
         if instruments:
@@ -1536,7 +1672,7 @@ class Companion:
             "callsign": self.callsign.get().strip(),
             "flight_password": self.flight_password.get().strip(),
             "endpoint": TELEMETRY_ENDPOINT,
-            "token": self.token.get().strip(),
+            "token": self.access_token,
             "interval": interval,
             "auto_location": True,
             "chat_hidden": self.chat_hidden.get(),
@@ -1568,6 +1704,8 @@ class Companion:
 
     def _clear_local_game_telemetry(self):
         """Clear cached game values locally without disconnecting the Flight link."""
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.set_context(in_game=False, seated=False)
         self.ship_status.set("Ship: —")
         self.instruments_status.set("Speed — | Altitude — | Vertical —")
         if hasattr(self, "vital_values"):
@@ -2412,22 +2550,16 @@ class Companion:
             next_fix = time.monotonic() + interval
 
     def test_server(self):
-        payload = {
-            "schema_version": 2,
-            "client_version": APP_VERSION,
-            "pilot": self.callsign.get().strip() or "TEST-PILOT",
-            "flight_password": self.flight_password.get().strip(),
-            "observed_at": utc_now(),
-            "source": "companion_test",
-            "position": {"x": 1000.0, "y": 2000.0, "z": 300.0},
-            "instruments": {
-                "speed": 100.0, "heading": 90.0, "altitude": 1200.0,
-                "radar_altitude": 500.0, "vertical_speed": 0.0
-            }
-        }
+        if not self.access_token:
+            messagebox.showwarning("Authentication required", "Sign in with FleetTracker before testing the server.")
+            return
         try:
-            status = post_json(TELEMETRY_ENDPOINT, self.token.get().strip(), payload)
-            messagebox.showinfo("Server test", f"Server responded with HTTP {status}.")
+            ping_url = TELEMETRY_ENDPOINT.rsplit("/", 1)[0] + "/api/auth/desktop/ping"
+            response = post_json_response(ping_url, self.access_token, {}, timeout=8)
+            if response.get("authenticated") is True:
+                messagebox.showinfo("Server test", "FleetTracker authentication and RR Operations server connection succeeded.")
+            else:
+                raise RuntimeError("RR Operations did not confirm the authenticated session.")
         except Exception as exc:
             messagebox.showerror("Server test failed", str(exc))
 
@@ -2440,6 +2572,12 @@ class Companion:
             self.disconnect_all(close_after=True)
             return
         self.stop()
+        if self.access_token:
+            try:
+                revoke_desktop_session(self.access_token)
+            except Exception as exc:
+                self.log(f"Could not revoke FleetTracker session during shutdown: {exc}")
+            self.access_token = ""
         self.root.destroy()
 
 if __name__ == "__main__":
