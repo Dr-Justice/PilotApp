@@ -24,8 +24,12 @@ class FPSOverlay:
     DOWNED = "#ff5967"
     DEAD = "#aeb4b7"
 
-    def __init__(self, root, foreground_check=None):
+    def __init__(self, root, foreground_check=None, on_disconnect_all=None, on_toggle_atc=None):
         self.root = root
+        self.on_disconnect_all = on_disconnect_all
+        self.on_toggle_atc = on_toggle_atc
+        self.atc_active = False
+        self.visible = False
         self.foreground_check = foreground_check
         self.members = []
         self._squad_signature = None
@@ -35,6 +39,7 @@ class FPSOverlay:
         self._poll_id = None
         self._hotkey_user32 = None
         self._hotkey_down = False
+        self._atc_hotkey_down = False
         self._drag = {}
         self._resize = {}
         self.panel_visible = {"waypoint": True, "squad": True}
@@ -98,6 +103,11 @@ class FPSOverlay:
         self.squad_editbar = self._make_editbar(
             self.squad_panel, "squad", "SQUAD STATUS"
         )
+        self.atc_indicator = tk.Label(
+            self.squad_panel, text="ATC OFF", bg=self.KEY_COLOR, fg=self.MUTED,
+            font=("Consolas", 10, "bold"), anchor="e"
+        )
+        self.atc_indicator.pack(fill="x", padx=12, pady=(2, 0))
         self.squad_frame = tk.Frame(self.squad_panel, bg=self.KEY_COLOR)
         self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
         self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
@@ -106,10 +116,8 @@ class FPSOverlay:
         # Panel and member backgrounds remain colour-key transparent.
 
         self._render_squad()
-        self.overlay_window.deiconify()
-        self.waypoint_window.deiconify()
-        self.squad_window.deiconify()
         self._register_global_hotkey()
+        self.hide()
         self._apply_edit_mode()
         self._schedule_poll()
 
@@ -209,6 +217,14 @@ class FPSOverlay:
         )
         toggle.pack(side="right", padx=(2, 6), pady=3)
         bar._visibility_button = toggle
+        if key == "squad":
+            disconnect = tk.Button(
+                bar, text="DISCONNECT ALL", command=self._request_disconnect_all,
+                bg="#642F36", fg="#FFFFFF", activebackground="#873B43",
+                activeforeground="#FFFFFF", relief="flat", bd=0,
+                font=("Consolas", 7, "bold"), padx=7, pady=1
+            )
+            disconnect.pack(side="right", padx=(2, 2), pady=3)
         return bar
 
     def _make_resize_grip(self, parent, key):
@@ -284,22 +300,53 @@ class FPSOverlay:
             self._hotkey_user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
             self._hotkey_user32.GetAsyncKeyState.restype = ctypes.c_short
             logger.info("Global FPS HUD edit hotkey: Ctrl+Shift+F10")
+            logger.info("Global Connect to ATC hotkey: Ctrl+Shift+F9")
         else:
-            self.root.bind_all(
-                "<Control-Shift-F10>",
-                lambda _event: self.toggle_edit_mode()
-            )
+            self.root.bind_all("<Control-Shift-F10>", lambda _event: self.toggle_edit_mode())
+            self.root.bind_all("<Control-Shift-F9>", lambda _event: self._request_toggle_atc())
+
+    def _request_disconnect_all(self):
+        if callable(self.on_disconnect_all):
+            self.on_disconnect_all()
+
+    def _request_toggle_atc(self):
+        if callable(self.on_toggle_atc):
+            self.on_toggle_atc()
+
+    def set_atc_active(self, active):
+        self.atc_active = bool(active)
+        self.atc_indicator.configure(
+            text="ATC ACTIVE" if self.atc_active else "ATC OFF",
+            fg=self.ACCENT if self.atc_active else self.MUTED
+        )
+
+    def show(self):
+        self.visible = True
+        self.overlay_window.deiconify()
+        self.waypoint_window.deiconify()
+        self.squad_window.deiconify()
+        self._apply_edit_mode()
+
+    def hide(self):
+        self.visible = False
+        self.edit_mode = False
+        self.waypoint_window.withdraw()
+        self.squad_window.withdraw()
+        self.overlay_window.withdraw()
 
     def _poll_global_hotkey(self):
         if os.name != "nt" or self._hotkey_user32 is None:
             return
-        pressed = all(
-            self._hotkey_user32.GetAsyncKeyState(key) & 0x8000
-            for key in (0x11, 0x10, 0x79)
-        )
-        if pressed and not self._hotkey_down:
+        ctrl = bool(self._hotkey_user32.GetAsyncKeyState(0x11) & 0x8000)
+        shift = bool(self._hotkey_user32.GetAsyncKeyState(0x10) & 0x8000)
+        edit_pressed = ctrl and shift and bool(self._hotkey_user32.GetAsyncKeyState(0x79) & 0x8000)
+        atc_pressed = ctrl and shift and bool(self._hotkey_user32.GetAsyncKeyState(0x78) & 0x8000)
+        if edit_pressed and not self._hotkey_down:
             self.toggle_edit_mode()
-        self._hotkey_down = bool(pressed)
+        if atc_pressed and not self._atc_hotkey_down:
+            self._request_toggle_atc()
+        self._hotkey_down = edit_pressed
+        self._atc_hotkey_down = atc_pressed
 
     def toggle_edit_mode(self):
         self.edit_mode = not self.edit_mode
@@ -308,6 +355,8 @@ class FPSOverlay:
                     "enabled" if self.edit_mode else "disabled")
 
     def _apply_edit_mode(self):
+        if not self.visible:
+            return
         if self.edit_mode:
             # In edit mode the fullscreen surface is a subtle translucent tint.
             try:
