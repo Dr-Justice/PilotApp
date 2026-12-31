@@ -349,6 +349,8 @@ class FPSOverlay:
         self._atc_hotkey_down = atc_pressed
 
     def toggle_edit_mode(self):
+        if not self.visible:
+            return
         self.edit_mode = not self.edit_mode
         self._apply_edit_mode()
         logger.info("FPS HUD edit mode %s",
