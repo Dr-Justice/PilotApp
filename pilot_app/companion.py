@@ -907,9 +907,13 @@ class Companion:
         self._clear_screen()
         style = ttk.Style(self.root)
         c = self.colors
-        style.configure("TNotebook", background=c["bg"], borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(24, 9), font=("Bahnschrift", 11, "bold"))
-        style.map("TNotebook.Tab", background=[("selected", c["panel_alt"]), ("!selected", c["panel"])],
+        style.configure("TNotebook", background=c["bg"], borderwidth=0, tabmargins=(2, 2, 2, 0))
+        # Keep Clam’s former selected padding for both states. Expand only the
+        # active tab outline so changing tabs leaves the labels in place.
+        style.configure("TNotebook.Tab", padding=(6, 4, 6, 2), font=("Bahnschrift", 11, "bold"))
+        style.map("TNotebook.Tab", padding=[("selected", (6, 4, 6, 2)), ("!selected", (6, 4, 6, 2))],
+                  expand=[("selected", (2, 2, 2, 0)), ("!selected", (0, 0, 0, 0))],
+                  background=[("selected", c["panel_alt"]), ("!selected", c["panel"])],
                   foreground=[("selected", c["accent"]), ("!selected", c["text"])])
         style.configure("Bindings.TFrame", background=c["panel"])
         style.configure("Binding.TLabel", background=c["panel"], foreground=c["muted"])
