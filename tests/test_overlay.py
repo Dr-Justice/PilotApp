@@ -90,6 +90,10 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(local_hud_sample(response),
                          (True, {"uec_balance": balance, "breathable": True}))
 
+    def test_negative_balance_is_not_clamped(self):
+        self.assertEqual(local_hud_sample(Message(actor=Message(
+            state=Message(uec_balance=-123)))), (True, {"uec_balance": -123}))
+
     def test_absent_parent_is_not_default_zero_or_false(self):
         self.assertEqual(local_hud_sample(Message()), (True, {}))
         self.assertEqual(local_hud_sample(Message(actor=Message())), (True, {}))
@@ -171,6 +175,27 @@ class OverlayStateTests(unittest.TestCase):
         self.hud.uec_label.configure.assert_called_with(text="UEC  0", fg=self.hud.TEXT)
         self.hud.set_local_status()
         self.hud.uec_label.configure.assert_called_with(text="UEC  —", fg=self.hud.MUTED)
+
+    def test_fixed_disconnect_control_is_edit_mode_only_and_independent(self):
+        self.hud.overlay_window = Mock()
+        self.hud.disconnect_window = Mock()
+        self.hud._screen_size = (1920, 1080)
+        self.hud._grips = {key: Mock() for key in self.hud.panel_visible}
+        self.hud._anchors = {key: Mock() for key in self.hud.panel_visible}
+        self.hud._drag = {}
+        self.hud._resize = {}
+        self.hud.panel_visible["squad"] = False
+        self.hud.edit_mode = True
+        self.hud._apply_edit_mode()
+        self.hud.disconnect_window.geometry.assert_called_once_with("220x40+1676+1016")
+        self.hud.disconnect_window.deiconify.assert_called_once()
+        self.hud.disconnect_window.lift.assert_called_once()
+        self.hud.edit_mode = False
+        self.hud._apply_edit_mode()
+        self.hud.disconnect_window.withdraw.assert_called_once()
+        self.hud.on_disconnect_all = Mock()
+        self.hud._request_disconnect_all()
+        self.hud.on_disconnect_all.assert_called_once_with()
 
     def test_save_includes_new_panels_not_fixed_control(self):
         self.hud._panel_geometries = {key: (24, 24, 330, 105) for key in self.hud.panel_visible}
