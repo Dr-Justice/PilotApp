@@ -45,7 +45,7 @@ class InputTests(unittest.TestCase):
         self.k.keypress(SimpleNamespace(keysym="k", state=5))
         self.assertEqual(load(self.path)["edit"]["keyboard"], "Ctrl+Shift+K")
         self.k.start("atc", "hotas")
-        self.k.controllers.poll.return_value = [self.stick]
+        self.k.controllers.poll.return_value = [(True, self.stick), (False, self.stick)]
         self.assertFalse(self.k.poll(False))
         self.assertEqual(load(self.path)["atc"]["hotas"], self.stick)
         self.k.save(defaults())
@@ -60,16 +60,16 @@ class InputTests(unittest.TestCase):
         self.k.assign("atc", "hotas", self.throttle)
         self.assertEqual(load(self.path), self.k.rows)
         self.k.poll(True)
-        self.k.controllers.poll.return_value = [self.throttle]
+        self.k.controllers.poll.return_value = [(True, self.throttle), (False, self.throttle)]
         self.assertEqual(self.k.poll(True), {"atc"})
-        self.k.controllers.poll.return_value = [self.stick]
+        self.k.controllers.poll.return_value = [(True, self.stick), (False, self.stick)]
         self.assertEqual(self.k.poll(True), {"edit"})
 
     def test_simultaneous_inputs_toggle_once(self):
         self.k.assign("edit", "hotas", self.stick)
         self.k.poll(True)
         self.keys.update((17, 16, KEYS["F10"]))
-        self.k.controllers.poll.return_value = [self.stick]
+        self.k.controllers.poll.return_value = [(True, self.stick), (False, self.stick)]
         hud = FPSOverlay.__new__(FPSOverlay)
         hud.keybinds, hud.visible = self.k, True
         hud.toggle_edit_mode = Mock()
@@ -106,6 +106,7 @@ class InputTests(unittest.TestCase):
         ctrl = Controllers()
         pg = ctrl.pg = Mock(JOYDEVICEADDED=1, JOYDEVICEREMOVED=2, JOYBUTTONDOWN=3)
         stick = pg.joystick.Joystick.return_value
+        stick.get_numbuttons.return_value = 0
         stick.get_guid.return_value = "stick"
         stick.get_name.return_value = "Flight Stick"
         for ident in (12, 19):
@@ -114,5 +115,70 @@ class InputTests(unittest.TestCase):
                 SimpleNamespace(type=1,device_index=0),
                 SimpleNamespace(type=3,instance_id=ident,button=42),
                 SimpleNamespace(type=2,instance_id=ident)]
-            self.assertEqual(ctrl.poll(), [self.stick])
+            self.assertEqual(ctrl.poll(), [(True, self.stick), None])
             self.assertFalse(ctrl.devices)
+
+    def events(self, *changes, active=True):
+        self.k.controllers.poll.return_value = list(changes)
+        return self.k.poll(active)
+
+    def test_capture_waits_for_all_releases_and_round_trips(self):
+        self.k.start("location", "hotas")
+        self.events((True, self.stick), active=False)
+        self.assertIsNone(self.k.rows["location"]["hotas"])
+        self.events((True, self.throttle), (False, self.stick), active=False)
+        self.assertTrue(self.k.capture)
+        self.events((False, self.throttle), active=False)
+        self.assertIsNone(self.k.capture)
+        self.assertEqual(load(self.path)["location"]["hotas"], [self.stick, self.throttle])
+
+    def test_three_buttons_in_any_order_and_held(self):
+        third = ["stick", 0, 3, "Flight Stick"]
+        self.k.assign("atc", "hotas", [self.stick, self.throttle, third])
+        self.events()
+        self.assertFalse(self.events((True, third), (True, self.throttle)))
+        self.assertEqual(self.events((True, self.stick)), {"atc"})
+        self.assertFalse(self.events((True, self.stick)))
+        self.assertFalse(self.events())
+        self.assertFalse(self.events((False, third)))
+        self.assertEqual(self.events((True, third)), {"atc"})
+
+    def test_subset_superset_and_reversed_duplicate_rejected(self):
+        pair = [self.stick, self.throttle]
+        self.k.assign("atc", "hotas", pair)
+        for value in [pair[::-1], self.stick, pair + [["pad",0,1,"Pad"]]]:
+            self.k.assign("edit", "hotas", value)
+            self.assertIsNone(self.k.rows["edit"]["hotas"])
+        self.assertEqual(load(self.path)["atc"]["hotas"], pair)
+
+    def test_shared_modifier_no_cascade(self):
+        alt = ["stick", 0, 5, "Flight Stick"]
+        self.k.assign("atc", "hotas", [self.stick, self.throttle])
+        self.k.assign("edit", "hotas", [self.stick, alt])
+        self.events()
+        self.assertEqual(self.events((True,self.stick),(True,self.throttle),(True,alt)), {"atc"})
+        self.assertFalse(self.events((False,self.throttle)))
+        self.assertEqual(self.events((False,alt),(True,alt)), {"edit"})
+
+    def test_disconnect_clears_partial_chord_and_cancels_capture(self):
+        self.k.assign("edit", "hotas", [self.stick, self.throttle])
+        self.events()
+        self.assertFalse(self.events((True,self.stick), None, (True,self.throttle)))
+        self.assertEqual(self.events((True,self.stick)), {"edit"})
+        self.k.start("location", "hotas")
+        self.events((True,self.stick), None, active=False)
+        self.assertIsNone(self.k.capture)
+        self.assertIsNone(self.k.rows["location"]["hotas"])
+
+    def test_old_two_action_layout_retains_custom_shortcut_and_single(self):
+        import json
+        rows = defaults()
+        rows.pop("location")
+        rows["atc"].update(hotas=self.stick, keyboard="Alt+P")
+        self.path.write_text(json.dumps(rows))
+        self.k.rows = load(self.path)
+        self.k.assign("edit", "hotas", [self.throttle, ["pad", 0, 2, "Pad"]])
+        self.assertEqual(load(self.path)["atc"], rows["atc"])
+        self.events()
+        self.assertEqual(self.events((True, self.stick)), {"atc"})
+        self.assertFalse(self.events((True, self.stick)))

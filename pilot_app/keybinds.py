@@ -20,6 +20,35 @@ def defaults():
     return {a: {"keyboard": chord, "hotas": None} for a, chord in DEFAULTS.items()}
 
 
+def buttons(value):
+    """Keep the v1 single-button shape, using a list of records for chords."""
+    if not value:
+        return []
+    return value if isinstance(value[0], list) else [value]
+
+
+def identities(value):
+    return frozenset(tuple(b[:3]) for b in buttons(value))
+
+
+def valid_binding(value):
+    if not isinstance(value, list) or not value:
+        return False
+    for b in buttons(value):
+        if not isinstance(b, list) or len(b) != 4:
+            return False
+        guid, slot, index, name = b
+        if not (isinstance(guid, str) and isinstance(name, str)
+                and type(slot) is int and slot >= 0 and type(index) is int and index >= 0):
+            return False
+    return len(identities(value)) == len(buttons(value))
+
+
+def describe(value):
+    return " + ".join(f"{name} #{slot+1} B{index+1}"
+                      for guid, slot, index, name in buttons(value))
+
+
 def load(path):
     try:
         data = json.loads(path.read_text(encoding="utf8"))
@@ -37,13 +66,8 @@ def load(path):
             if parts[-1] not in KEYS or parts[:-1] != ordered_modifiers:
                 return defaults()
             button = row["hotas"]
-            if button is not None:
-                if not isinstance(button, list):
-                    return defaults()
-                guid, slot, index, name = button
-                if not (isinstance(guid, str) and isinstance(name, str)
-                        and type(slot) is int and slot >= 0 and type(index) is int and index >= 0):
-                    return defaults()
+            if button is not None and not valid_binding(button):
+                return defaults()
             result[action] = dict(keyboard=row["keyboard"], hotas=button)
         for action, row in result.items():
             if any(conflict(result, action, k, v) for k, v in row.items()):
@@ -57,7 +81,12 @@ def conflict(rows, action, kind, value):
     for other, row in rows.items():
         existing = row[kind]
         if other != action and value and existing:
-            if (value == existing if kind == "keyboard" else value[:3] == existing[:3]):
+            if kind == "keyboard":
+                if value == existing:
+                    return other
+                continue
+            left, right = identities(value), identities(existing)
+            if left <= right or right <= left:
                 return other
     return None
 
@@ -77,6 +106,7 @@ class Controllers:
         self.devices = {}
         self.pg = None
         self.failed = False
+        self.blocked = set()
 
     def poll(self):
         if self.failed:
@@ -91,7 +121,7 @@ class Controllers:
                 pygame.joystick.init()
                 self.pg = pygame
             pg = self.pg
-            pressed = []
+            changes = []
             for event in pg.event.get():
                 if event.type == pg.JOYDEVICEADDED:
                     try:
@@ -101,21 +131,33 @@ class Controllers:
                         used = {s for _, g, s in self.devices.values() if g == guid}
                         slot = next(i for i in range(len(used)+1) if i not in used)
                         self.devices[ident] = (stick, guid, slot)
+                        # A switch already down at connection must be released first.
+                        self.blocked.update((ident, i) for i in range(stick.get_numbuttons())
+                                            if stick.get_button(i))
                     except pg.error:
                         continue
                 elif event.type == pg.JOYDEVICEREMOVED:
-                    self.devices.pop(event.instance_id, None)
-                elif event.type == pg.JOYBUTTONDOWN and event.instance_id in self.devices:
+                    if self.devices.pop(event.instance_id, None):
+                        self.blocked = {b for b in self.blocked if b[0] != event.instance_id}
+                        changes.append(None)
+                elif event.type in (pg.JOYBUTTONDOWN, pg.JOYBUTTONUP) and event.instance_id in self.devices:
+                    down = event.type == pg.JOYBUTTONDOWN
+                    physical = (event.instance_id, event.button)
+                    if physical in self.blocked:
+                        if not down:
+                            self.blocked.remove(physical)
+                        continue
                     stick, guid, slot = self.devices[event.instance_id]
-                    pressed.append([guid, slot, event.button, stick.get_name()])
-            return pressed
+                    changes.append((down, [guid, slot, event.button, stick.get_name()]))
+            return changes
         except Exception:
             logging.getLogger("pilot_app").exception("Controller input unavailable")
             self.failed = True
-            return []
+            return [None]
 
     def close(self):
         self.devices.clear()
+        self.blocked.clear()
         if self.pg:
             self.pg.joystick.quit()
             self.pg.display.quit()
@@ -149,6 +191,8 @@ class Keybinds:
         self.controllers = Controllers()
         self.capture = None
         self.down = set()
+        self.held_buttons = {}
+        self.recorded = None
         self.pending = set()
         self.location_pending = False
         self.active = False
@@ -187,21 +231,61 @@ class Keybinds:
         if not self.read_key:
             self.down.discard(event.keycode)
 
+    def controller_events(self, changes, active):
+        # Preserve event order, including quick taps between successive Tk polls.
+        fired = set()
+        bindings = {a: identities(row["hotas"]) for a, row in self.rows.items() if row["hotas"]}
+        relevant = set().union(*bindings.values())
+        for change in changes:
+            capturing = self.capture and self.capture[1] == "hotas"
+            if change is None:
+                self.held_buttons.clear()
+                if capturing:
+                    self.cancel()
+                    self.note.configure(text="Device disconnected. Binding unchanged.")
+                continue
+            down, button = change
+            key = tuple(button[:3])
+            if down == (key in self.held_buttons):
+                continue
+            if down:
+                self.held_buttons[key] = button
+            else:
+                if capturing and self.recorded is None:
+                    self.recorded = list(self.held_buttons.values())
+                self.held_buttons.pop(key)
+            if capturing:
+                if down and self.recorded is not None:
+                    self.cancel()
+                    self.note.configure(text="Hold all buttons together before releasing. Try again.")
+                elif not self.held_buttons:
+                    value = self.recorded
+                    self.assign(*self.capture, value[0] if len(value) == 1 else value)
+                else:
+                    self.note.configure(text=describe(self.recorded or list(self.held_buttons.values()))
+                                        + " — release all to save. Esc cancels.")
+            elif active and down:
+                # Ignore unbound flight controls. Never fire a subset on release.
+                held = relevant.intersection(self.held_buttons)
+                for action, chord in bindings.items():
+                    if key in chord and held == chord:
+                        fired.add(action)
+        return fired
+
     def poll(self, active):
-        presses = self.controllers.poll() if self.capture or any(
+        changes = self.controllers.poll() if self.capture or any(
             row["hotas"] for row in self.rows.values()) or self.controllers.pg else []
         fired, self.pending = self.pending, set()
         if self.capture:
             if time.monotonic() >= self.deadline:
                 self.cancel()
             elif self.capture[1] == "hotas":
-                if presses:
-                    self.assign(*self.capture, presses[0])
-                elif self.controllers.failed or not self.controllers.devices:
+                if self.controllers.failed or not self.controllers.devices:
                     self.note.configure(text="Controller input unavailable." if self.controllers.failed
                                         else "No controller detected. Connect a device or press Esc.")
-                else:
-                    self.note.configure(text="Press a stick or throttle button. Esc cancels.")
+                elif not self.held_buttons:
+                    self.note.configure(text="Hold the buttons together, then release all to save. Esc cancels.")
+        triggered = self.controller_events(changes, active and self.active and not self.capture)
         if not active:
             self.active = False
             self.location_pending = False
@@ -230,11 +314,9 @@ class Keybinds:
             if self.location_pending and not modifiers:
                 self.location_pending = False
                 fired.add("location")
-        for action, row in self.rows.items():
-            if row["hotas"] and any(p[:3] == row["hotas"][:3] for p in presses):
-                fired.add(action)
-                if action == "location":
-                    self.location_pending = False
+        fired.update(triggered)
+        if "location" in triggered:
+            self.location_pending = False
         if not self.active:
             self.active = True
             return set()
@@ -245,18 +327,22 @@ class Keybinds:
         self.buttons = {}
         self.capture = None
         ttk.Label(page, text="KEYBINDS", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(page, text="Select a binding, then press the new shortcut or HOTAS button.",
+        ttk.Label(page, text="Select a shortcut or hold one or more controller buttons together, then release.",
                   style="Muted.TLabel", wraplength=510).pack(anchor="w", pady=(6, 12))
         for action, label in ACTIONS.items():
             box = ttk.Frame(page, padding=8, style="Bindings.TFrame")
             box.pack(fill="x", pady=6)
             ttk.Label(box, text=label, style="BindingTitle.TLabel").pack(anchor="w")
-            for kind, title in (("keyboard", "Keyboard"), ("hotas", "HOTAS")):
+            for kind, title in (("keyboard", "Keyboard"), ("hotas", "Controller / HOTAS")):
                 line = ttk.Frame(box, style="Bindings.TFrame")
                 line.pack(fill="x", pady=(4, 0))
-                ttk.Label(line, text=title, width=11, style="Binding.TLabel").pack(side="left")
+                ttk.Label(line, text=title, width=18, style="Binding.TLabel").pack(side="left")
                 button = ttk.Button(line, style="Binding.TButton", command=lambda a=action,k=kind: self.start(a,k))
+                button.configure(width=20)
                 button.pack(side="left", expand=True, fill="x")
+                if kind == "hotas":
+                    button.bind("<Enter>", lambda e,a=action: self.show_binding(a))
+                    button.bind("<FocusIn>", lambda e,a=action: self.show_binding(a))
                 self.buttons[action,kind] = button
                 ttk.Button(line, style="Binding.TButton", text="Reset" if kind == "keyboard" else "Clear", width=6,
                            command=lambda a=action,k=kind: self.assign(a,k,defaults()[a][k])
@@ -268,10 +354,15 @@ class Keybinds:
         self.page = page
         self.cancel()
 
+    def show_binding(self, action):
+        if not self.capture:
+            self.note.configure(text=describe(self.rows[action]["hotas"]) or "Unassigned")
+
     def start(self, action, kind):
         self.cancel()
         if kind == "hotas":
             self.controllers.poll()
+            self.held_buttons.clear()
         self.capture = (action, kind)
         self.deadline = time.monotonic()+20
         self.page.focus_set()
@@ -280,21 +371,25 @@ class Keybinds:
 
     def cancel(self):
         self.capture = None
+        self.recorded = None
         self.note.configure(text="Changes save automatically." if self.read_key else
                             "Keyboard shortcuts require Pilot App focus on this desktop.")
         for (a,k), button in self.buttons.items():
             value = self.rows[a][k]
             label = value if k == "keyboard" else "Unassigned"
             if k == "hotas" and value:
-                _, slot, index, name = value
-                label = f"{name[:20]} #{slot+1} · Button {index+1}"
+                label = describe(value)
+                if len(label) > 29:
+                    label = " + ".join(f"B{b[2]+1}" for b in buttons(value))
+                    if len(label) > 29 or len(buttons(value)) == 1:
+                        label = f"{len(buttons(value))} button(s) · Hover for details"
             button.configure(text=label)
 
     def assign(self, action, kind, value):
         other = conflict(self.rows, action, kind, value)
         if other:
             self.cancel()
-            self.note.configure(text=f"Already assigned to {ACTIONS[other]}. Choose another input.")
+            self.note.configure(text=f"Conflicts with {ACTIONS[other]}. Choose a distinct shortcut.")
             return
         self.save({**self.rows, action: {**self.rows[action], kind: value}})
 
