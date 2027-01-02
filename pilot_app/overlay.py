@@ -115,10 +115,12 @@ class FPSOverlay:
     DOWNED = "#ff5967"
     DEAD = "#aeb4b7"
 
-    def __init__(self, root, foreground_check=None, on_disconnect_all=None, on_toggle_atc=None, keybinds=None):
+    def __init__(self, root, foreground_check=None, on_disconnect_all=None, on_toggle_atc=None, keybinds=None,
+                 on_send_location=None):
         self.root = root
         self.on_disconnect_all = on_disconnect_all
         self.on_toggle_atc = on_toggle_atc
+        self.on_send_location = on_send_location
         self.atc_active = False
         self.visible = False
         self.foreground_check = foreground_check
@@ -507,6 +509,8 @@ class FPSOverlay:
             self.toggle_edit_mode()
         if "atc" in pressed:
             self._request_toggle_atc()
+        if "location" in pressed and callable(self.on_send_location):
+            self.on_send_location()
 
     def toggle_edit_mode(self):
         if not self.visible:

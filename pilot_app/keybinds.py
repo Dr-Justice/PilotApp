@@ -6,8 +6,8 @@ import os
 import time
 from tkinter import ttk
 
-ACTIONS = {"atc": "Connect to ATC", "edit": "Edit Mode"}
-DEFAULTS = {"atc": "Ctrl+Shift+F9", "edit": "Ctrl+Shift+F10"}
+ACTIONS = {"atc": "Connect to ATC", "edit": "Edit Mode", "location": "Send Location"}
+DEFAULTS = {"atc": "Ctrl+Shift+F9", "edit": "Ctrl+Shift+F10", "location": "Ctrl+Shift+F8"}
 MODS = {"Ctrl": 17, "Shift": 16, "Alt": 18}
 KEYS = {chr(k): k for k in (*range(48, 58), *range(65, 91))}
 KEYS.update({f"F{i}": 111+i for i in range(1, 25)})
@@ -25,6 +25,12 @@ def load(path):
         data = json.loads(path.read_text(encoding="utf8"))
         result = defaults()
         for action in ACTIONS:
+            if action == "location" and action not in data:
+                # Migrate two-action layouts without overwriting a custom F8 shortcut.
+                used = {row["keyboard"] for key, row in result.items() if key != action}
+                result[action]["keyboard"] = next(f"Ctrl+Shift+F{i}" for i in (8, 7, 6)
+                                                   if f"Ctrl+Shift+F{i}" not in used)
+                continue
             row = data[action]
             parts = row["keyboard"].split("+")
             ordered_modifiers = [m for m in MODS if m in parts[:-1]]
@@ -39,14 +45,21 @@ def load(path):
                         and type(slot) is int and slot >= 0 and type(index) is int and index >= 0):
                     return defaults()
             result[action] = dict(keyboard=row["keyboard"], hotas=button)
-        for kind in ("keyboard", "hotas"):
-            value = result["edit"][kind]
-            other = result["atc"][kind]
-            if value and other and (value == other if kind == "keyboard" else value[:3] == other[:3]):
+        for action, row in result.items():
+            if any(conflict(result, action, k, v) for k, v in row.items()):
                 return defaults()
         return result
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return defaults()
+
+
+def conflict(rows, action, kind, value):
+    for other, row in rows.items():
+        existing = row[kind]
+        if other != action and value and existing:
+            if (value == existing if kind == "keyboard" else value[:3] == existing[:3]):
+                return other
+    return None
 
 
 def chord_for(event):
@@ -137,6 +150,7 @@ class Keybinds:
         self.capture = None
         self.down = set()
         self.pending = set()
+        self.location_pending = False
         self.active = False
         self.read_key = None
         if os.name == "nt":
@@ -190,6 +204,7 @@ class Keybinds:
                     self.note.configure(text="Press a stick or throttle button. Esc cancels.")
         if not active:
             self.active = False
+            self.location_pending = False
             self.down.clear()
             return set()
         if isinstance(self.read_key, XKeyboard):
@@ -208,32 +223,42 @@ class Keybinds:
                     if key not in self.down and mods == modifiers:
                         fired.add(action)
             self.down = held
+            # Do not let shortcut modifiers change Enter or Ctrl+V in game chat.
+            if self.active and "location" in fired and modifiers:
+                self.location_pending = True
+                fired.discard("location")
+            if self.location_pending and not modifiers:
+                self.location_pending = False
+                fired.add("location")
         for action, row in self.rows.items():
             if row["hotas"] and any(p[:3] == row["hotas"][:3] for p in presses):
                 fired.add(action)
+                if action == "location":
+                    self.location_pending = False
         if not self.active:
             self.active = True
             return set()
         return fired
 
     def build(self, page, notebook):
+        ttk.Style(page).configure("Binding.TButton", padding=(8, 5))
         self.buttons = {}
         self.capture = None
         ttk.Label(page, text="KEYBINDS", style="Section.TLabel").pack(anchor="w")
         ttk.Label(page, text="Select a binding, then press the new shortcut or HOTAS button.",
                   style="Muted.TLabel", wraplength=510).pack(anchor="w", pady=(6, 12))
         for action, label in ACTIONS.items():
-            box = ttk.Frame(page, padding=12, style="Bindings.TFrame")
+            box = ttk.Frame(page, padding=8, style="Bindings.TFrame")
             box.pack(fill="x", pady=6)
             ttk.Label(box, text=label, style="BindingTitle.TLabel").pack(anchor="w")
             for kind, title in (("keyboard", "Keyboard"), ("hotas", "HOTAS")):
                 line = ttk.Frame(box, style="Bindings.TFrame")
-                line.pack(fill="x", pady=(8, 0))
+                line.pack(fill="x", pady=(4, 0))
                 ttk.Label(line, text=title, width=11, style="Binding.TLabel").pack(side="left")
-                button = ttk.Button(line, command=lambda a=action,k=kind: self.start(a,k))
+                button = ttk.Button(line, style="Binding.TButton", command=lambda a=action,k=kind: self.start(a,k))
                 button.pack(side="left", expand=True, fill="x")
                 self.buttons[action,kind] = button
-                ttk.Button(line, text="Reset" if kind == "keyboard" else "Clear", width=6,
+                ttk.Button(line, style="Binding.TButton", text="Reset" if kind == "keyboard" else "Clear", width=6,
                            command=lambda a=action,k=kind: self.assign(a,k,defaults()[a][k])
                            ).pack(side="right", padx=(6,0))
         self.note = ttk.Label(page, style="Muted.TLabel", wraplength=510)
@@ -266,9 +291,8 @@ class Keybinds:
             button.configure(text=label)
 
     def assign(self, action, kind, value):
-        other = "edit" if action == "atc" else "atc"
-        existing = self.rows[other][kind]
-        if value and existing and (value == existing if kind == "keyboard" else value[:3] == existing[:3]):
+        other = conflict(self.rows, action, kind, value)
+        if other:
             self.cancel()
             self.note.configure(text=f"Already assigned to {ACTIONS[other]}. Choose another input.")
             return
