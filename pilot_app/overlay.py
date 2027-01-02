@@ -1,7 +1,6 @@
 """Fullscreen transparent FPS overlay with independently editable HUD panels."""
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import re
@@ -116,7 +115,7 @@ class FPSOverlay:
     DOWNED = "#ff5967"
     DEAD = "#aeb4b7"
 
-    def __init__(self, root, foreground_check=None, on_disconnect_all=None, on_toggle_atc=None):
+    def __init__(self, root, foreground_check=None, on_disconnect_all=None, on_toggle_atc=None, keybinds=None):
         self.root = root
         self.on_disconnect_all = on_disconnect_all
         self.on_toggle_atc = on_toggle_atc
@@ -129,9 +128,7 @@ class FPSOverlay:
         self._pulse_phase = 0
         self.edit_mode = False
         self._poll_id = None
-        self._hotkey_user32 = None
-        self._hotkey_down = False
-        self._atc_hotkey_down = False
+        self.keybinds = keybinds
         self._drag = {}
         self._resize = {}
         self.panel_visible = {
@@ -266,7 +263,6 @@ class FPSOverlay:
         self._position_disconnect_control()
 
         self._render_squad()
-        self._register_global_hotkey()
         self.hide()
         self._apply_edit_mode()
         self._schedule_poll()
@@ -471,17 +467,6 @@ class FPSOverlay:
         bar = self._editbars[key]
         bar._visibility_button.configure(text="HIDE" if visible else "SHOW")
 
-    def _register_global_hotkey(self):
-        if os.name == "nt":
-            self._hotkey_user32 = ctypes.WinDLL("user32", use_last_error=True)
-            self._hotkey_user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
-            self._hotkey_user32.GetAsyncKeyState.restype = ctypes.c_short
-            logger.info("Global FPS HUD edit hotkey: Ctrl+Shift+F10")
-            logger.info("Global Connect to ATC hotkey: Ctrl+Shift+F9")
-        else:
-            self.root.bind_all("<Control-Shift-F10>", lambda _event: self.toggle_edit_mode())
-            self.root.bind_all("<Control-Shift-F9>", lambda _event: self._request_toggle_atc())
-
     def _request_disconnect_all(self):
         if callable(self.on_disconnect_all):
             self.on_disconnect_all()
@@ -515,18 +500,13 @@ class FPSOverlay:
         self.overlay_window.withdraw()
 
     def _poll_global_hotkey(self):
-        if os.name != "nt" or self._hotkey_user32 is None:
+        if self.keybinds is None:
             return
-        ctrl = bool(self._hotkey_user32.GetAsyncKeyState(0x11) & 0x8000)
-        shift = bool(self._hotkey_user32.GetAsyncKeyState(0x10) & 0x8000)
-        edit_pressed = ctrl and shift and bool(self._hotkey_user32.GetAsyncKeyState(0x79) & 0x8000)
-        atc_pressed = ctrl and shift and bool(self._hotkey_user32.GetAsyncKeyState(0x78) & 0x8000)
-        if edit_pressed and not self._hotkey_down:
+        pressed = self.keybinds.poll(self.visible)
+        if "edit" in pressed:
             self.toggle_edit_mode()
-        if atc_pressed and not self._atc_hotkey_down:
+        if "atc" in pressed:
             self._request_toggle_atc()
-        self._hotkey_down = edit_pressed
-        self._atc_hotkey_down = atc_pressed
 
     def toggle_edit_mode(self):
         if not self.visible:
