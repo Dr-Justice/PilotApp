@@ -4,12 +4,103 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import sys
 import tkinter as tk
+import time
 from pathlib import Path
 from logging import getLogger
 
 logger = getLogger("pilot_app")
+
+# The fixed edit-mode control occupies the bottom-right corner, including
+# its margins. All movable panels must fit entirely above or left of it.
+DISCONNECT_WIDTH = 220
+DISCONNECT_HEIGHT = 40
+DISCONNECT_MARGIN = 24
+PANEL_MIN_WIDTH = 190
+PANEL_MIN_HEIGHT = 75
+
+
+def fit_panel_geometry(x, y, width, height, screen_width, screen_height, *, resize=False):
+    """Constrain panel rectangles to the HUD without covering Disconnect."""
+    right_limit = max(0, screen_width - DISCONNECT_WIDTH - DISCONNECT_MARGIN)
+    bottom_limit = max(0, screen_height - DISCONNECT_HEIGHT - DISCONNECT_MARGIN)
+    candidates = []
+    for max_width, max_height in ((screen_width, bottom_limit),
+                                  (right_limit, screen_height)):
+        if max_width <= 0 or max_height <= 0:
+            continue
+        min_w = min(PANEL_MIN_WIDTH, max_width)
+        min_h = min(PANEL_MIN_HEIGHT, max_height)
+        w = max(min_w, min(width, max_width))
+        h = max(min_h, min(height, max_height))
+        if resize:
+            # Keep the upper-left corner fixed when dragging the lower-right
+            # grip, shrinking the proposed extent rather than moving the panel.
+            if not (0 <= x <= max_width - min_w and 0 <= y <= max_height - min_h):
+                continue
+            w = min(w, max_width - x)
+            h = min(h, max_height - y)
+            px, py = x, y
+        else:
+            px = max(0, min(x, max_width - w))
+            py = max(0, min(y, max_height - h))
+        size_delta = (w - width) ** 2 + (h - height) ** 2
+        position_delta = (px - x) ** 2 + (py - y) ** 2
+        candidates.append((size_delta, position_delta, (px, py, w, h)))
+    if candidates:
+        return min(candidates)[2]
+    if resize:
+        return fit_panel_geometry(x, y, width, height, screen_width, screen_height)
+    # Only possible when the display is smaller than the fixed control itself.
+    # There is no useful panel area on such a display.
+    return (0, 0, 1, 1)
+
+
+def local_hud_sample(response):
+    """Extract local HUD fields from the checked-in GameTelemetry schema.
+
+    ActorState.uec_balance (int64) and ActorEnvironment.breathable_atmosphere
+    (bool) are proto3 scalars without individual presence. Only read them if
+    their enclosing message is present; zero and false are legitimate values.
+    """
+    if getattr(response, "game", None) is not None and response.HasField("game") and response.game.state in (1, 2):
+        # GAME_STATE_FRONT_END and GAME_STATE_LOADING are not gameplay.
+        # Older generated stubs do not expose the game field at all.
+        return False, {}
+    samples = {}
+    if response.HasField("actor"):
+        if response.actor.HasField("state"):
+            samples["uec_balance"] = int(response.actor.state.uec_balance)
+        if response.actor.HasField("environment"):
+            samples["breathable"] = bool(response.actor.environment.breathable_atmosphere)
+    return True, samples
+
+
+class LocalHUDTelemetry:
+    """UI-only last observation cache, independent of outbound telemetry."""
+    def __init__(self, timeout):
+        self.timeout = timeout
+        self.samples = {}
+
+    def update(self, in_game, samples, now=None):
+        if not in_game:
+            self.clear()
+            return
+        now = time.monotonic() if now is None else now
+        for key, value in samples.items():
+            self.samples[key] = (value, now)
+
+    def current(self, now=None):
+        now = time.monotonic() if now is None else now
+        return {
+            key: value for key, (value, timestamp) in self.samples.items()
+            if now - timestamp < self.timeout
+        }
+
+    def clear(self):
+        self.samples.clear()
 
 
 class FPSOverlay:
@@ -42,7 +133,14 @@ class FPSOverlay:
         self._atc_hotkey_down = False
         self._drag = {}
         self._resize = {}
-        self.panel_visible = {"waypoint": True, "squad": True}
+        self.panel_visible = {
+            "waypoint": True, "squad": True, "survival": True, "uec": True
+        }
+        self._windows = {}
+        self._panel_geometries = {}
+        self._editbars = {}
+        self._grips = {}
+        self._anchors = {}
         self._layout_path = self._get_layout_path()
         self._saved_layout = self._load_layout()
 
@@ -51,10 +149,11 @@ class FPSOverlay:
         self.overlay_window = tk.Toplevel(root)
         self.overlay_window.withdraw()
         self.overlay_window.overrideredirect(True)
-        self.overlay_window.geometry(
-            f"{self.overlay_window.winfo_screenwidth()}x"
-            f"{self.overlay_window.winfo_screenheight()}+0+0"
+        self._screen_size = (
+            self.overlay_window.winfo_screenwidth(),
+            self.overlay_window.winfo_screenheight(),
         )
+        self.overlay_window.geometry(f"{self._screen_size[0]}x{self._screen_size[1]}+0+0")
         self.overlay_window.configure(bg=self.KEY_COLOR)
         self.overlay_window.attributes("-topmost", True)
         try:
@@ -68,7 +167,7 @@ class FPSOverlay:
         )
         self.atc_indicator.place(relx=1.0, x=-24, y=24, anchor="ne")
 
-        # The two content panels are independent borderless owned windows.
+        # The content panels are independent borderless owned windows.
         # Their colour-key backgrounds keep all panel space transparent.
         self.waypoint_window = self._create_panel_window(
             "waypoint", self._saved_geometry("waypoint", "330x105+24+24")
@@ -98,8 +197,7 @@ class FPSOverlay:
         self.waypoint_resize = self._make_resize_grip(
             self.waypoint_panel, "waypoint"
         )
-        self.waypoint_editbar.pack_forget()
-        self.waypoint_resize.place_forget()
+        self._register_panel("waypoint", self.waypoint_editbar, self.waypoint_resize, self.waypoint_name)
 
         self.squad_panel = tk.Frame(
             self.squad_window, bg=self.KEY_COLOR,
@@ -112,9 +210,59 @@ class FPSOverlay:
         self.squad_frame = tk.Frame(self.squad_panel, bg=self.KEY_COLOR)
         self.squad_frame.pack(fill="both", expand=True, padx=10, pady=(0, 9))
         self.squad_resize = self._make_resize_grip(self.squad_panel, "squad")
-        self.squad_editbar.pack_forget()
-        self.squad_resize.place_forget()
-        # Panel and member backgrounds remain colour-key transparent.
+        self._register_panel("squad", self.squad_editbar, self.squad_resize, self.squad_frame)
+
+        self.survival_window = self._create_panel_window(
+            "survival", self._saved_geometry("survival", "330x105+24+311")
+        )
+        self.survival_panel = tk.Frame(self.survival_window, bg=self.KEY_COLOR, bd=0)
+        self.survival_panel.pack(fill="both", expand=True)
+        survival_bar = self._make_editbar(self.survival_panel, "survival", "SURVIVAL STATUS")
+        self.atmosphere_label = tk.Label(
+            self.survival_panel, text="ATMOSPHERE: UNKNOWN",
+            bg=self.KEY_COLOR, fg=self.MUTED, font=("Bahnschrift", 14, "bold"), anchor="w"
+        )
+        self.atmosphere_label.pack(fill="x", padx=12, pady=(2, 4))
+        # The current game telemetry schema has no helmet-equipped field.
+        # Never infer this from oxygen level, pressure, or breathability.
+        self.helmet_label = tk.Label(
+            self.survival_panel, text="HELMET: UNAVAILABLE",
+            bg=self.KEY_COLOR, fg=self.MUTED, font=("Consolas", 12), anchor="w"
+        )
+        self.helmet_label.pack(fill="x", padx=12, pady=(0, 4))
+        survival_grip = self._make_resize_grip(self.survival_panel, "survival")
+        self._register_panel("survival", survival_bar, survival_grip, self.atmosphere_label)
+
+        self.uec_window = self._create_panel_window(
+            "uec", self._saved_geometry("uec", "330x105+24+432")
+        )
+        self.uec_panel = tk.Frame(self.uec_window, bg=self.KEY_COLOR, bd=0)
+        self.uec_panel.pack(fill="both", expand=True)
+        uec_bar = self._make_editbar(self.uec_panel, "uec", "UEC BALANCE")
+        self.uec_label = tk.Label(
+            self.uec_panel, text="UEC  —", bg=self.KEY_COLOR, fg=self.MUTED,
+            font=("Bahnschrift", 20, "bold"), anchor="w"
+        )
+        self.uec_label.pack(fill="x", padx=12, pady=(2, 4))
+        uec_grip = self._make_resize_grip(self.uec_panel, "uec")
+        self._register_panel("uec", uec_bar, uec_grip, self.uec_label)
+
+        # Unlike the HUD panels, this control is not movable, resizable,
+        # hideable, or persisted in the layout. It is available in edit mode.
+        self.disconnect_window = tk.Toplevel(self.overlay_window)
+        self.disconnect_window.withdraw()
+        self.disconnect_window.overrideredirect(True)
+        self.disconnect_window.resizable(False, False)
+        self.disconnect_window.configure(bg=self.KEY_COLOR)
+        self.disconnect_window.attributes("-topmost", True)
+        self.disconnect_button = tk.Button(
+            self.disconnect_window, text="DISCONNECT FROM ALL",
+            command=self._request_disconnect_all, bg="#642F36", fg="#FFFFFF",
+            activebackground="#873B43", activeforeground="#FFFFFF",
+            relief="flat", bd=0, font=("Consolas", 11, "bold")
+        )
+        self.disconnect_button.pack(fill="both", expand=True)
+        self._position_disconnect_control()
 
         self._render_squad()
         self._register_global_hotkey()
@@ -140,7 +288,7 @@ class FPSOverlay:
                 return {}
             visible = data.get("visible", {})
             if isinstance(visible, dict):
-                for key in ("waypoint", "squad"):
+                for key in self.panel_visible:
                     value = visible.get(key)
                     if isinstance(value, bool):
                         self.panel_visible[key] = value
@@ -158,7 +306,6 @@ class FPSOverlay:
         if not isinstance(geometry, str):
             return default
         # Accept only Tk geometry strings containing dimensions and position.
-        import re
         if re.fullmatch(r"\d+x\d+[+-]\d+[+-]\d+", geometry):
             return geometry
         return default
@@ -166,8 +313,8 @@ class FPSOverlay:
     def _save_layout(self):
         try:
             panels = {
-                "waypoint": {"geometry": self.waypoint_window.winfo_geometry()},
-                "squad": {"geometry": self.squad_window.winfo_geometry()},
+                key: {"geometry": self._geometry_string(rect)}
+                for key, rect in self._panel_geometries.items()
             }
             data = {
                 "panels": panels,
@@ -186,8 +333,7 @@ class FPSOverlay:
         window = tk.Toplevel(self.overlay_window)
         window.withdraw()
         window.overrideredirect(True)
-        window.geometry(geometry)
-        window.minsize(190, 75)
+        window.minsize(PANEL_MIN_WIDTH, PANEL_MIN_HEIGHT)
         window.configure(bg=self.KEY_COLOR)
         try:
             # KEY_COLOR is transparent; only foreground widgets are visible.
@@ -196,7 +342,45 @@ class FPSOverlay:
             logger.exception("%s panel colour-key transparency unavailable", key)
         window.attributes("-topmost", True)
         window.resizable(False, False)
+        self._windows[key] = window
+        width, height, sx, sy = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geometry).groups()
+        width, height = int(width), int(height)
+        x = int(sx) if sx.startswith("+") else self._screen_size[0] - width + int(sx)
+        y = int(sy) if sy.startswith("+") else self._screen_size[1] - height + int(sy)
+        self._set_panel_geometry(key, x, y, width, height)
         return window
+
+    @staticmethod
+    def _geometry_string(rect):
+        x, y, width, height = rect
+        return f"{width}x{height}+{x}+{y}"
+
+    def _set_panel_geometry(self, key, x, y, width, height, *, resize=False):
+        rect = fit_panel_geometry(x, y, width, height, *self._screen_size, resize=resize)
+        self._panel_geometries[key] = rect
+        self._windows[key].geometry(self._geometry_string(rect))
+
+    def _register_panel(self, key, editbar, grip, anchor):
+        self._editbars[key] = editbar
+        self._grips[key] = grip
+        self._anchors[key] = anchor
+        editbar.pack_forget()
+        grip.place_forget()
+
+    def _position_disconnect_control(self):
+        width, height = self._screen_size
+        x = max(0, width - DISCONNECT_WIDTH - DISCONNECT_MARGIN)
+        y = max(0, height - DISCONNECT_HEIGHT - DISCONNECT_MARGIN)
+        self.disconnect_window.geometry(f"{DISCONNECT_WIDTH}x{DISCONNECT_HEIGHT}+{x}+{y}")
+
+    def _sync_screen_geometry(self):
+        size = (self.overlay_window.winfo_screenwidth(), self.overlay_window.winfo_screenheight())
+        if size != self._screen_size:
+            self._screen_size = size
+            self.overlay_window.geometry(f"{size[0]}x{size[1]}+0+0")
+            self._position_disconnect_control()
+            for key, rect in list(self._panel_geometries.items()):
+                self._set_panel_geometry(key, *rect)
 
     def _make_editbar(self, parent, key, label):
         bar = tk.Frame(parent, bg="#252525", height=25)
@@ -218,14 +402,6 @@ class FPSOverlay:
         )
         toggle.pack(side="right", padx=(2, 6), pady=3)
         bar._visibility_button = toggle
-        if key == "squad":
-            disconnect = tk.Button(
-                bar, text="DISCONNECT ALL", command=self._request_disconnect_all,
-                bg="#642F36", fg="#FFFFFF", activebackground="#873B43",
-                activeforeground="#FFFFFF", relief="flat", bd=0,
-                font=("Consolas", 7, "bold"), padx=7, pady=1
-            )
-            disconnect.pack(side="right", padx=(2, 2), pady=3)
         return bar
 
     def _make_resize_grip(self, parent, key):
@@ -240,39 +416,38 @@ class FPSOverlay:
         return grip
 
     def _panel_window(self, key):
-        return self.waypoint_window if key == "waypoint" else self.squad_window
+        return self._windows[key]
 
     def _start_drag(self, event, key):
-        window = self._panel_window(key)
-        self._drag[key] = (event.x_root - window.winfo_x(),
-                           event.y_root - window.winfo_y())
+        if not self.edit_mode:
+            return
+        x, y, _, _ = self._panel_geometries[key]
+        self._drag[key] = (event.x_root - x, event.y_root - y)
 
     def _drag_window(self, event, key):
         if key not in self._drag:
             return
         dx, dy = self._drag[key]
-        window = self._panel_window(key)
-        window.geometry(f"+{event.x_root - dx}+{event.y_root - dy}")
+        _, _, width, height = self._panel_geometries[key]
+        self._set_panel_geometry(key, event.x_root - dx, event.y_root - dy, width, height)
 
     def _stop_drag(self, _event):
         self._drag.clear()
         self._save_layout()
 
     def _start_resize(self, event, key):
-        window = self._panel_window(key)
-        self._resize[key] = (
-            event.x_root, event.y_root, window.winfo_width(),
-            window.winfo_height()
-        )
+        if not self.edit_mode:
+            return
+        x, y, width, height = self._panel_geometries[key]
+        self._resize[key] = (event.x_root, event.y_root, x, y, width, height)
 
     def _resize_window(self, event, key):
         if key not in self._resize:
             return
-        sx, sy, sw, sh = self._resize[key]
-        width = max(190, sw + event.x_root - sx)
-        height = max(75, sh + event.y_root - sy)
-        window = self._panel_window(key)
-        window.geometry(f"{width}x{height}+{window.winfo_x()}+{window.winfo_y()}")
+        sx, sy, x, y, sw, sh = self._resize[key]
+        width = max(PANEL_MIN_WIDTH, sw + event.x_root - sx)
+        height = max(PANEL_MIN_HEIGHT, sh + event.y_root - sy)
+        self._set_panel_geometry(key, x, y, width, height, resize=True)
 
     def _stop_resize(self, _event):
         self._resize.clear()
@@ -286,13 +461,13 @@ class FPSOverlay:
     def _apply_panel_visibility(self, key):
         window = self._panel_window(key)
         visible = self.panel_visible[key]
-        if self.edit_mode or visible:
+        if self.visible and (key != "survival" or self.mode == "FPS") and (self.edit_mode or visible):
             window.deiconify()
             window.attributes("-alpha", 1.0 if visible else 0.70)
         else:
             window.withdraw()
 
-        bar = self.waypoint_editbar if key == "waypoint" else self.squad_editbar
+        bar = self._editbars[key]
         bar._visibility_button.configure(text="HIDE" if visible else "SHOW")
 
     def _register_global_hotkey(self):
@@ -324,15 +499,17 @@ class FPSOverlay:
     def show(self):
         self.visible = True
         self.overlay_window.deiconify()
-        self.waypoint_window.deiconify()
-        self.squad_window.deiconify()
+        self._sync_screen_geometry()
         self._apply_edit_mode()
 
     def hide(self):
         self.visible = False
         self.edit_mode = False
-        self.waypoint_window.withdraw()
-        self.squad_window.withdraw()
+        self._drag.clear()
+        self._resize.clear()
+        for window in self._windows.values():
+            window.withdraw()
+        self.disconnect_window.withdraw()
         self.overlay_window.withdraw()
 
     def _poll_global_hotkey(self):
@@ -381,23 +558,29 @@ class FPSOverlay:
             except tk.TclError:
                 logger.exception("Could not restore transparent overlay surface")
 
-        for key in ("waypoint", "squad"):
-            editbar = self.waypoint_editbar if key == "waypoint" else self.squad_editbar
-            grip = self.waypoint_resize if key == "waypoint" else self.squad_resize
+        for key in self.panel_visible:
+            editbar = self._editbars[key]
+            grip = self._grips[key]
             if self.edit_mode:
                 if not editbar.winfo_manager():
-                    # Use stable content widgets as insertion anchors. The
-                    # relying on child [1] attempted to pack the editbar
-                    # before itself and aborted the rest of edit-mode setup.
-                    anchor = self.waypoint_name if key == "waypoint" else self.squad_frame
-                    editbar.pack(fill="x", before=anchor)
+                    editbar.pack(fill="x", before=self._anchors[key])
                 grip.place(relx=1.0, rely=1.0, anchor="se", x=-3, y=-2)
             else:
                 editbar.pack_forget()
                 grip.place_forget()
             self._apply_panel_visibility(key)
             self._panel_window(key).attributes("-topmost", True)
-            self._panel_window(key).lift()
+            if self._panel_window(key).state() != "withdrawn":
+                self._panel_window(key).lift()
+
+        if self.edit_mode:
+            self._position_disconnect_control()
+            self.disconnect_window.deiconify()
+            self.disconnect_window.lift()
+        else:
+            self._drag.clear()
+            self._resize.clear()
+            self.disconnect_window.withdraw()
 
     def set_context(self, in_game: bool, seated: bool):
         # Seat state comes only from explicit enter/leave-seat telemetry events.
@@ -408,6 +591,22 @@ class FPSOverlay:
             self.squad_editbar.winfo_children()[0].configure(text=title)
             self._squad_signature = None
             self._render_squad()
+            self._apply_panel_visibility("survival")
+            if self.edit_mode:
+                self.disconnect_window.lift()
+
+    def set_local_status(self, breathable=None, uec_balance=None):
+        if breathable is True:
+            self.atmosphere_label.configure(text="ATMOSPHERE: BREATHABLE", fg="#39d878")
+        elif breathable is False:
+            self.atmosphere_label.configure(text="ATMOSPHERE: UNBREATHABLE", fg=self.DOWNED)
+        else:
+            self.atmosphere_label.configure(text="ATMOSPHERE: UNKNOWN", fg=self.MUTED)
+        self.uec_label.configure(
+            text=f"UEC  {uec_balance:,}" if uec_balance is not None else "UEC  —",
+            fg=self.TEXT if uec_balance is not None else self.MUTED,
+        )
+
     def set_squad(self, members):
         incoming = list(members or [])
         signature = tuple((str(item.get("pilot") or "UNKNOWN"),
@@ -526,6 +725,7 @@ class FPSOverlay:
             return
         try:
             self._poll_global_hotkey()
+            self._sync_screen_geometry()
             self._pulse_phase = (self._pulse_phase + 1) % 8
             if self.mode == "FPS":
                 for puck in self.squad_frame.winfo_children():
@@ -533,10 +733,13 @@ class FPSOverlay:
                         if isinstance(child, tk.Canvas) and child.find_withtag("ekg"):
                             child.itemconfigure("ekg", width=4 if self._pulse_phase < 4 else 2)
             self.overlay_window.attributes("-topmost", True)
-            for key in ("waypoint", "squad"):
+            for key in self.panel_visible:
                 window = self._panel_window(key)
-                if self.edit_mode or self.panel_visible[key]:
+                if self.visible and window.state() != "withdrawn":
                     window.attributes("-topmost", True)
+            if self.visible and self.edit_mode:
+                self.disconnect_window.attributes("-topmost", True)
+                self.disconnect_window.lift()
         except Exception:
             logger.exception("FPS HUD window poll failed")
         finally:
@@ -551,8 +754,6 @@ class FPSOverlay:
             except tk.TclError:
                 pass
             self._poll_id = None
-        for window in (
-            self.waypoint_window, self.squad_window, self.overlay_window
-        ):
+        for window in (*self._windows.values(), self.disconnect_window, self.overlay_window):
             if window.winfo_exists():
                 window.destroy()
