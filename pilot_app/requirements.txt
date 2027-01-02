@@ -4,3 +4,5 @@ protobuf>=7.35.1
 pyperclip>=1.8
 psutil>=5.9
 Pillow>=10.0
+pygame-ce>=2.5.3,<3
+python-xlib>=0.33; sys_platform == "linux"

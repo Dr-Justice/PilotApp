@@ -29,6 +29,7 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
+from keybinds import Keybinds
 from auto_update import check_for_updates
 from overlay import FPSOverlay, LocalHUDTelemetry, local_hud_sample
 from oidc_client import authenticate_desktop, revoke_desktop_session, DesktopOIDCError, account_designation
@@ -716,11 +717,12 @@ class Companion:
         # Restore the standard Windows title bar, border, and system controls.
         # The window can grow freely; only the usability minimum is enforced.
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.keybinds = Keybinds(root, USER_SETTINGS_PATH.with_name("keybinds.json"))
         self._build()
         self.fps_overlay = FPSOverlay(
             self.root, is_star_citizen_foreground,
             on_disconnect_all=self.disconnect_all,
-            on_toggle_atc=self.toggle_atc,
+            on_toggle_atc=self.toggle_atc, keybinds=self.keybinds,
         )
 
     @staticmethod
@@ -900,11 +902,26 @@ class Companion:
         return content
 
     def _show_settings(self):
-        self.root.minsize(600, 600)
-        self.root.geometry("600x600")
+        self.root.minsize(600, 650)
+        self.root.geometry("600x650")
         self._clear_screen()
-        outer = ttk.Frame(self.root, padding=18)
-        outer.pack(fill="both", expand=True)
+        style = ttk.Style(self.root)
+        c = self.colors
+        style.configure("TNotebook", background=c["bg"], borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(24, 9), font=("Bahnschrift", 11, "bold"))
+        style.map("TNotebook.Tab", background=[("selected", c["panel_alt"]), ("!selected", c["panel"])],
+                  foreground=[("selected", c["accent"]), ("!selected", c["text"])])
+        style.configure("Bindings.TFrame", background=c["panel"])
+        style.configure("Binding.TLabel", background=c["panel"], foreground=c["muted"])
+        style.configure("BindingTitle.TLabel", background=c["panel"], foreground=c["text"],
+                        font=("Bahnschrift", 13, "bold"))
+        tabs = ttk.Notebook(self.root)
+        tabs.pack(fill="both", expand=True, padx=8, pady=8)
+        outer = ttk.Frame(tabs, padding=(10, 14))
+        bindings = ttk.Frame(tabs, padding=18)
+        tabs.add(outer, text="Login")
+        tabs.add(bindings, text="Keybinds")
+        self.keybinds.build(bindings, tabs)
         self._header(outer, "INITIALIZE LINK  /  CONNECTION CONFIGURATION")
         card = self._card(outer, "PILOT CONFIGURATION",
                           "Enter your flight credentials and choose your connection preferences.")
