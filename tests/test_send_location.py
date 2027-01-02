@@ -106,6 +106,6 @@ class LocationTests(unittest.TestCase):
             k.controllers = Mock()
             button = ["stick", 0, 9, "Stick"]
             k.rows["location"]["hotas"] = button
-            k.controllers.poll.return_value = [button]
+            k.controllers.poll.return_value = [(True, button), (False, button)]
             hud._poll_global_hotkey()
             self.assertEqual(hud.on_send_location.call_count, 2)
