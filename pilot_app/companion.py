@@ -636,6 +636,7 @@ class Companion:
         self.running = False
         self.grpc_thread = None
         self.location_thread = None
+        self.location_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
 
@@ -723,6 +724,7 @@ class Companion:
             self.root, is_star_citizen_foreground,
             on_disconnect_all=self.disconnect_all,
             on_toggle_atc=self.toggle_atc, keybinds=self.keybinds,
+            on_send_location=self.send_location,
         )
 
     @staticmethod
@@ -2305,11 +2307,75 @@ class Companion:
             )
 
 
+    def send_location(self):
+        """One correction without starting or changing the ATC timer."""
+        if self.flight_connected and not self.stop_event.is_set() and not self.location_lock.locked():
+            threading.Thread(target=self._location_once, args=(self.client_session_id,),
+                             name="SendLocation", daemon=True).start()
+
+    def _location_once(self, session):
+        # Both callers own the same clipboard and chat sequence. A concurrent
+        # request is satisfied by the correction already in progress.
+        if not self.location_lock.acquire(blocking=False):
+            return
+        try:
+            if not self.flight_connected or self.stop_event.is_set() or session != self.client_session_id:
+                return
+            with self.lock:
+                seated = self.pilot_is_seated
+            if not seated or not is_star_citizen_foreground():
+                return
+            cfg = self.cfg
+            try:
+                import pyperclip
+                self._ui(self.location_status, "Requesting /showlocation…")
+                position, raw, changed = capture_showlocation(pyperclip, chat_hidden=cfg["chat_hidden"])
+                if not self.flight_connected or self.stop_event.is_set() or session != self.client_session_id:
+                    return
+                observed = utc_now()
+                with self.lock:
+                    self.latest_position = position
+                    self.position_time = observed
+                    self.last_command_time = time.monotonic()
+                self.position_fixes += 1
+                suffix = "clipboard updated" if changed else "coordinate text unchanged"
+                self._ui(
+                    self.location_status,
+                    f"Position fix #{self.position_fixes}: "
+                    f"X {position['x']:.3f} | Y {position['y']:.3f} | Z {position['z']:.3f} m "
+                    f"({suffix})"
+                )
+                self.log("Absolute position fix received.")
+                # Send a position-only correction immediately as well as including it
+                # in subsequent gRPC telemetry packets.
+                correction = {
+                    "schema_version": 2,
+                    "client_version": APP_VERSION,
+                    "pilot": cfg["callsign"],
+                    "client_session_id": session,
+                    "flight_password": cfg["flight_password"],
+                    "observed_at": observed,
+                    "source": "star_citizen_showlocation_clipboard",
+                    "position": position,
+                    "position_source": "showlocation_clipboard",
+                    "position_correction": True,
+                }
+                try:
+                    post_json(cfg["endpoint"], cfg["token"], correction)
+                except Exception as exc:
+                    self.log(f"Position correction POST failed: {exc}")
+            except Exception as exc:
+                self._ui(self.location_status, f"Position update failed: {exc}")
+                self.log(f"/showlocation update failed: {exc}")
+        finally:
+            self.location_lock.release()
+
     def _location_loop(self):
-        import pyperclip
+        session = self.client_session_id
         interval = self.cfg["interval"]
         next_fix = time.monotonic() + 4
-        while not self.stop_event.is_set() and self.atc_connected:
+        while (not self.stop_event.is_set() and self.atc_connected
+               and self.client_session_id == session and self.location_thread is threading.current_thread()):
             if time.monotonic() < next_fix:
                 self.stop_event.wait(0.25)
                 continue
@@ -2330,44 +2396,7 @@ class Companion:
                 )
                 self.stop_event.wait(1)
                 continue
-            try:
-                self._ui(self.location_status, "Requesting /showlocation…")
-                position, raw, changed = capture_showlocation(pyperclip, chat_hidden=self.cfg["chat_hidden"])
-                observed = utc_now()
-                with self.lock:
-                    self.latest_position = position
-                    self.position_time = observed
-                    self.last_command_time = time.monotonic()
-                self.position_fixes += 1
-                suffix = "clipboard updated" if changed else "coordinate text unchanged"
-                self._ui(
-                    self.location_status,
-                    f"Position fix #{self.position_fixes}: "
-                    f"X {position['x']:.3f} | Y {position['y']:.3f} | Z {position['z']:.3f} m "
-                    f"({suffix})"
-                )
-                self.log("Absolute position fix received.")
-                # Send a position-only correction immediately as well as including it
-                # in subsequent gRPC telemetry packets.
-                correction = {
-                    "schema_version": 2,
-                    "client_version": APP_VERSION,
-                    "pilot": self.cfg["callsign"],
-                    "client_session_id": self.client_session_id,
-                    "flight_password": self.cfg["flight_password"],
-                    "observed_at": observed,
-                    "source": "star_citizen_showlocation_clipboard",
-                    "position": position,
-                    "position_source": "showlocation_clipboard",
-                    "position_correction": True,
-                }
-                try:
-                    post_json(self.cfg["endpoint"], self.cfg["token"], correction)
-                except Exception as exc:
-                    self.log(f"Position correction POST failed: {exc}")
-            except Exception as exc:
-                self._ui(self.location_status, f"Position update failed: {exc}")
-                self.log(f"/showlocation update failed: {exc}")
+            self._location_once(session)
             next_fix = time.monotonic() + interval
 
     def test_server(self):
