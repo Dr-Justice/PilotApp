@@ -9,6 +9,7 @@ import sys
 import tkinter as tk
 import time
 from pathlib import Path
+from helmet import HelmetMonitor
 from logging import getLogger
 
 logger = getLogger("pilot_app")
@@ -223,8 +224,8 @@ class FPSOverlay:
             bg=self.KEY_COLOR, fg=self.MUTED, font=("Bahnschrift", 14, "bold"), anchor="w"
         )
         self.atmosphere_label.pack(fill="x", padx=12, pady=(2, 4))
-        # The current game telemetry schema has no helmet-equipped field.
-        # Never infer this from oxygen level, pressure, or breathability.
+        self._helmet_monitor = None
+        self._helmet_display = None
         self.helmet_label = tk.Label(
             self.survival_panel, text="HELMET: UNAVAILABLE",
             bg=self.KEY_COLOR, fg=self.MUTED, font=("Consolas", 12), anchor="w"
@@ -503,6 +504,7 @@ class FPSOverlay:
         self._apply_edit_mode()
 
     def hide(self):
+        self._stop_helmet()
         self.visible = False
         self.edit_mode = False
         self._drag.clear()
@@ -583,6 +585,10 @@ class FPSOverlay:
             self.disconnect_window.withdraw()
 
     def set_context(self, in_game: bool, seated: bool):
+        if not in_game:
+            self._stop_helmet()
+        elif self._helmet_monitor is None:
+            self._helmet_monitor = HelmetMonitor()
         # Seat state comes only from explicit enter/leave-seat telemetry events.
         new_mode = "PILOT" if in_game and seated else "FPS"
         if new_mode != self.mode:
@@ -720,10 +726,31 @@ class FPSOverlay:
         canvas.place(x=0, y=27, width=150, height=17)
         canvas.create_line(0,9,30,9,38,2,45,15,54,5,62,9,150,9,
                            fill=self.DOWNED, width=2, tags=("ekg",), smooth=True)
+    def _stop_helmet(self):
+        if self._helmet_monitor is not None:
+            self._helmet_monitor.stop.set()
+            self._helmet_monitor = None
+            self._refresh_helmet()
+
+    def _refresh_helmet(self):
+        equipped = self._helmet_monitor.equipped if self._helmet_monitor else None
+        if equipped is self._helmet_display:
+            return
+        if equipped is None:
+            status, color = "UNAVAILABLE", self.MUTED
+        elif equipped:
+            status, color = "EQUIPPED", "#39d878"
+        else:
+            status, color = "NOT EQUIPPED", self.DOWNED
+        self.helmet_label.configure(text=f"HELMET: {status}", fg=color)
+        self._helmet_display = equipped
+        logger.info("Survival overlay helmet status: %s", status)
+
     def _schedule_poll(self):
         if not self.overlay_window.winfo_exists():
             return
         try:
+            self._refresh_helmet()
             self._poll_global_hotkey()
             self._sync_screen_geometry()
             self._pulse_phase = (self._pulse_phase + 1) % 8
@@ -747,6 +774,7 @@ class FPSOverlay:
                 self._poll_id = self.root.after(50, self._schedule_poll)
 
     def close(self):
+        self._stop_helmet()
         self._save_layout()
         if self._poll_id is not None:
             try:
