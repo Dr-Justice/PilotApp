@@ -30,7 +30,7 @@ from urllib.error import URLError, HTTPError
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from auto_update import check_for_updates
-from overlay import FPSOverlay
+from overlay import FPSOverlay, LocalHUDTelemetry, local_hud_sample
 from oidc_client import authenticate_desktop, revoke_desktop_session, DesktopOIDCError, account_designation
 
 APP_VERSION = "1.0"
@@ -672,6 +672,7 @@ class Companion:
         self._telemetry_ui_lock = threading.Lock()
         self._telemetry_ui_pending = False
         self._telemetry_ui_state = None
+        self._local_hud_telemetry = LocalHUDTelemetry(TELEMETRY_STREAM_TIMEOUT_SECONDS)
         self._outbound_queue = queue.Queue(maxsize=1)
         self._outbound_thread = None
         self._outbound_stop = threading.Event()
@@ -1308,6 +1309,7 @@ class Companion:
             self.fps_overlay.set_atc_active(False)
             self.fps_overlay.hide()
             self.fps_overlay.set_squad([])
+            self._clear_local_hud_telemetry()
         self._render_members([]) if hasattr(self, "members_frame") else None
         if hasattr(self, "shield_bar"):
             self._set_health_bar(self.shield_bar, None)
@@ -1389,10 +1391,17 @@ class Companion:
     def _ui(self, var, value):
         self.root.after(0, var.set, value)
 
-    def _queue_telemetry_ui_update(self, state):
-        """Coalesce high-rate telemetry into one latest-state UI refresh."""
+    def _queue_telemetry_ui_update(self, in_game, seated, samples):
+        """Coalesce high-rate telemetry into one latest-state UI refresh.
+
+        Preserve the latest observation of each HUD field across unrelated
+        frames, but never cache it in the outbound telemetry packet.
+        """
         with self._telemetry_ui_lock:
-            self._telemetry_ui_state = state
+            if not self.flight_connected:
+                return
+            self._local_hud_telemetry.update(in_game, samples)
+            self._telemetry_ui_state = (in_game, seated)
             if self._telemetry_ui_pending:
                 return
             self._telemetry_ui_pending = True
@@ -1406,21 +1415,23 @@ class Companion:
         with self._telemetry_ui_lock:
             state = self._telemetry_ui_state
             self._telemetry_ui_pending = False
-        if not state:
+            samples = self._local_hud_telemetry.current()
+        if state is None or not self.flight_connected:
             return
-
-        # The FPS HUD is an independent interface. Its game-presence and seat
-        # state must be updated from local telemetry even when the legacy Pilot
-        # Operations screen is not connected to a Flight or being refreshed.
-        locomotion, vitals, breathable, ship, instruments, hull, shield = state
+        with self.telemetry_state_lock:
+            if self.game_not_in_game_reported:
+                return
         if hasattr(self, "fps_overlay"):
-            # Seat state is event-driven; locomotion can remain stale after exit.
-            with self.lock:
-                seated = bool(self.pilot_is_seated)
-            self.fps_overlay.set_context(in_game=True, seated=seated)
+            in_game, seated = state
+            self.fps_overlay.set_context(in_game=in_game, seated=seated)
+            self.fps_overlay.set_local_status(**samples)
 
-        # The overlay is the only live telemetry presentation surface.
-        return
+    def _clear_local_hud_telemetry(self):
+        with self._telemetry_ui_lock:
+            self._telemetry_ui_state = None
+            self._local_hud_telemetry.clear()
+        if hasattr(self, "fps_overlay"):
+            self.fps_overlay.set_local_status()
 
     def log(self, message):
         # Diagnostics are written to pilot_app.log beside the executable.
@@ -1495,6 +1506,7 @@ class Companion:
 
     def _clear_local_game_telemetry(self):
         """Clear cached game values locally without disconnecting the Flight link."""
+        self._clear_local_hud_telemetry()
         if hasattr(self, "fps_overlay"):
             self.fps_overlay.set_context(in_game=False, seated=False)
         self.ship_status.set("Ship: —")
@@ -2161,11 +2173,8 @@ class Companion:
                 packet["position"] = None
                 packet["position_source"] = None
 
-        self._queue_telemetry_ui_update((
-            actor_locomotion, dict(actor_vitals), breathable, vehicle_name,
-            dict(instruments), vehicle_health["hull_health"],
-            vehicle_health["shield_health"],
-        ))
+        hud_in_game, hud_samples = local_hud_sample(response)
+        self._queue_telemetry_ui_update(hud_in_game, pilot_is_seated, hud_samples)
         return packet
 
 
